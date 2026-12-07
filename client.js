@@ -53,7 +53,6 @@ window.__ModuleLoader__.load({
       const [view, setView] = React.useState(null);
       const [busy, setBusy] = React.useState(false);
       const [folderDraft, setFolderDraft] = React.useState('');
-      const [orgDraft, setOrgDraft] = React.useState('');
       const poll = React.useRef(null);
       const sawPending = React.useRef(false);
 
@@ -65,9 +64,6 @@ window.__ModuleLoader__.load({
       }, []);
 
       React.useEffect(() => { load(); }, [load]);
-
-      // Keep the organization draft in sync with the stored per-account value.
-      React.useEffect(() => { setOrgDraft((view && view.org) || ''); }, [view && view.org]);
 
       const needLimits = !!(view && view.loggedIn && !view.limits);
 
@@ -116,17 +112,6 @@ window.__ModuleLoader__.load({
             body: JSON.stringify({ folderId: folder }),
           });
           setFolderDraft('');
-          await load();
-        } catch {}
-      };
-
-      const saveOrg = async () => {
-        try {
-          await fetch('/ai-studio/org', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ org: orgDraft.trim() }),
-          });
           await load();
         } catch {}
       };
@@ -202,24 +187,6 @@ window.__ModuleLoader__.load({
           h('path', { d: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4' }),
           h('polyline', { points: '16 17 21 12 16 7' }),
           h('line', { x1: 21, y1: 12, x2: 9, y2: 12 })))),
-        h('div', { style: { display: 'flex', gap: 4, width: '100%' } },
-          h('input', {
-            value: orgDraft,
-            onChange: (event) => setOrgDraft(event.target.value),
-            placeholder: 'Организация',
-            style: {
-              flex: 1, minWidth: 0, height: 24, padding: '0 6px', boxSizing: 'border-box',
-              border: '1px solid color-mix(in srgb, currentColor 22%, transparent)', borderRadius: 6,
-              background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11,
-            },
-          }),
-          h('button', {
-            type: 'button', onClick: saveOrg,
-            style: {
-              height: 24, padding: '0 8px', border: '1px solid color-mix(in srgb, currentColor 22%, transparent)',
-              borderRadius: 6, background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11, cursor: 'pointer',
-            },
-          }, 'OK')),
         view.needsFolder ? h('div', { style: { display: 'flex', gap: 4, width: '100%' } },
           h('input', {
             value: folderDraft,

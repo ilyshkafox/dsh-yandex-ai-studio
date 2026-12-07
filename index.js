@@ -169,7 +169,9 @@ function ycConfig() {
 }
 
 function settingsPath() {
-  const dir = process.env.DSH_PROFILE_DIR;
+  // DSH_PROFILE_DIR is not always present in the host process; fall back to the
+  // user's .dsh directory so settings (including per-account org names) persist.
+  const dir = process.env.DSH_PROFILE_DIR || join(homedir(), '.dsh');
   return dir ? join(dir, 'yandex-ai-studio.json') : '';
 }
 
