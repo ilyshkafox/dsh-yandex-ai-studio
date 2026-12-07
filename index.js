@@ -141,6 +141,9 @@ const state = {
 const SERVER_KEY = Symbol.for('dsh.yandex-ai-studio.loginServer');
 const SERVER6_KEY = Symbol.for('dsh.yandex-ai-studio.loginServer6');
 let loginRetryTimer = null;
+let loginTimer = null;
+let loggedOut = false;
+let accountProbeAt = 0;
 
 function closeLoginServer() {
   for (const key of [SERVER_KEY, SERVER6_KEY]) {
@@ -367,8 +370,13 @@ async function persistOauthToken(token) {
 
 async function clearPersistedOauthToken() {
   const credentials = credentialService();
-  if (!credentials) return;
-  try { await credentials.unset(OAUTH_TOKEN_REF); } catch {}
+  if (!credentials) return true;
+  try {
+    await credentials.unset(OAUTH_TOKEN_REF);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Restore the persisted sign-in after a plugin update or app restart. When the
@@ -378,7 +386,7 @@ let restoreDone = false;
 let signinEpoch = 0;
 
 async function restoreSignin() {
-  if (restoreDone || state.oauthToken) return;
+  if (loggedOut || restoreDone || state.oauthToken) return;
   const credentials = credentialService();
   if (!credentials) return;
   const epoch = signinEpoch;
@@ -402,9 +410,12 @@ async function restoreSignin() {
   void (async () => {
     try {
       await refreshUsage();
+      if (epoch !== signinEpoch) return;
       await enrichAccount();
+      if (epoch !== signinEpoch) return;
       state.error = '';
     } catch (error) {
+      if (epoch !== signinEpoch) return;
       state.error = error.message;
     }
   })();
@@ -566,6 +577,8 @@ function callbackPage(result) {
 
 function startLogin() {
   if (state.pending) return { started: true, url: state.loginUrl };
+  clearTimeout(loginRetryTimer);
+  clearTimeout(loginTimer);
   closeLoginServer();
   state.error = '';
   state.pending = true;
@@ -623,9 +636,11 @@ function startLogin() {
       return;
     }
     if (!code || returnedState !== oauthState) {
-      state.error = 'Обратный вызов без кода или с неверным state';
-      state.pending = false;
-      finish({ ok: false, detail: 'неверный state или код; нажмите «Войти» ещё раз' });
+      // Do not settle the session here: a stray request (for example from
+      // another website hitting the loopback port) must not abort the pending
+      // login; the user simply starts it again.
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(callbackPage(null));
       return;
     }
     try {
@@ -649,6 +664,7 @@ function startLogin() {
         throw new Error(`OAuth: ${response.status} ${body.error_description || body.error || 'error'}`);
       }
       state.oauthToken = body.access_token;
+      loggedOut = false;
       // Persist for the next activation (plugin update / DSH restart).
       void persistOauthToken(body.access_token);
       state.iamToken = '';
@@ -663,12 +679,16 @@ function startLogin() {
       void refreshLlmToken();
       // Limits are slow; fetch them in the background so the panel switches to
       // the account immediately.
+      const epoch = signinEpoch;
       void (async () => {
         try {
           await refreshUsage();
+          if (epoch !== signinEpoch) return;
           await enrichAccount();
+          if (epoch !== signinEpoch) return;
           state.error = '';
         } catch (error) {
+          if (epoch !== signinEpoch) return;
           state.error = error.message;
         }
       })();
@@ -679,6 +699,8 @@ function startLogin() {
     }
   };
 
+  const server = createServer(handler);
+
   const timer = setTimeout(() => {
     if (settled) return;
     settled = true;
@@ -686,15 +708,19 @@ function startLogin() {
     state.pending = false;
     state.error = 'Время ожидания входа истекло';
   }, CALLBACK_TIMEOUT_MS);
+  loginTimer = timer;
 
   let retried = false;
   server.on('error', (error) => {
     if (error.code === 'EADDRINUSE' && !retried && !settled) {
       retried = true;
-      loginRetryTimer = setTimeout(() => { if (!settled) server.listen(1455, '127.0.0.1'); }, 600);
+      loginRetryTimer = setTimeout(() => {
+        if (!settled && state.pending) server.listen(1455, '127.0.0.1');
+      }, 600);
       return;
     }
     globalThis[SERVER_KEY] = null;
+    clearTimeout(loginTimer);
     state.pending = false;
     state.error = error.code === 'EADDRINUSE'
       ? 'Порт 1455 занят другим процессом. Закройте его (или перезапустите DSH) и нажмите «Войти» снова.'
@@ -717,19 +743,23 @@ function startLogin() {
 
 async function logout() {
   signinEpoch += 1;
+  loggedOut = true;
   restoreDone = false;
+  clearTimeout(loginTimer);
+  clearTimeout(loginRetryTimer);
   closeLoginServer();
   state.pending = false;
   state.loginUrl = '';
-  await clearPersistedOauthToken();
+  const removed = await clearPersistedOauthToken();
   state.oauthToken = '';
   state.iamToken = '';
   state.iamExpiresAt = 0;
   state.account = null;
   state.usage = null;
   state.usageAt = 0;
-  state.error = '';
-  state.loginUrl = '';
+  state.error = removed
+    ? ''
+    : 'Не удалось удалить сохранённый токен из хранилища; перезапустите DSH и выйдите снова';
   return { ok: true };
 }
 
@@ -740,7 +770,9 @@ async function refreshUsage() {
     await fetchUsage();
     state.error = '';
   } catch (error) {
-    state.error = error.message;
+    // A missing folder id is already shown by the needsFolder input; keep the
+    // error line free of that noise.
+    if (folderId()) state.error = error.message;
   } finally {
     state.usageBusy = false;
   }
@@ -759,7 +791,10 @@ export function apply(ctx) {
       resource: async () => {
         // Backstop for cold starts: also try to restore on every state poll.
         void restoreSignin();
-        if (state.oauthToken && !state.account) state.account = await fetchYcAccount();
+        if (state.oauthToken && !state.account && Date.now() - accountProbeAt > USAGE_FRESH_MS) {
+          accountProbeAt = Date.now();
+          state.account = await fetchYcAccount();
+        }
         if (state.oauthToken && !state.usageBusy && Date.now() - state.usageAt > USAGE_FRESH_MS) {
           await refreshUsage();
         }
@@ -847,11 +882,13 @@ export function apply(ctx) {
   const llmTimer = setInterval(() => { void refreshLlmToken(); }, 6 * 60 * 60 * 1000);
   ctx.effect(() => () => {
     clearTimeout(seed);
+    clearTimeout(loginTimer);
     clearTimeout(loginRetryTimer);
     clearInterval(llmTimer);
     clearInterval(restoreTimer);
     for (const dispose of disposers) dispose();
     closeLoginServer();
+    hostCtx = null;
     state.pending = false;
     state.loginUrl = '';
   });
