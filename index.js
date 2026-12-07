@@ -143,7 +143,6 @@ const state = {
   loginUrl: '',
   llmTokenAt: 0,
   llmTokenError: '',
-  orgs: {},
 };
 
 const SERVER_KEY = Symbol.for('dsh.yandex-ai-studio.loginServer');
@@ -169,9 +168,7 @@ function ycConfig() {
 }
 
 function settingsPath() {
-  // DSH_PROFILE_DIR is not always present in the host process; fall back to the
-  // user's .dsh directory so settings (including per-account org names) persist.
-  const dir = process.env.DSH_PROFILE_DIR || join(homedir(), '.dsh');
+  const dir = process.env.DSH_PROFILE_DIR;
   return dir ? join(dir, 'yandex-ai-studio.json') : '';
 }
 
@@ -181,14 +178,13 @@ function loadSettings() {
   try {
     const data = JSON.parse(readFileSync(path, 'utf8'));
     if (data && typeof data.folderId === 'string') state.folderId = data.folderId;
-    if (data && data.orgs && typeof data.orgs === 'object') state.orgs = data.orgs;
   } catch {}
 }
 
 function saveSettings() {
   const path = settingsPath();
   if (!path) return;
-  try { writeFileSync(path, JSON.stringify({ folderId: state.folderId, orgs: state.orgs }, null, 2)); } catch {}
+  try { writeFileSync(path, JSON.stringify({ folderId: state.folderId }, null, 2)); } catch {}
 }
 
 loadSettings();
@@ -198,16 +194,6 @@ function folderId() {
   if (state.folderId) return state.folderId;
   const match = ycConfig().match(/folder-id:\s*([\w-]+)/);
   return match ? match[1] : '';
-}
-
-// Per-account organization name, typed once in the panel. The public AI Studio
-// API does not expose the legal entity name, so the value is stored per account
-// (keyed by e-mail/login) in the plugin settings and shown as the account's
-// second line.
-function currentOrg() {
-  const acc = state.account;
-  const key = (acc && (acc.email || acc.login)) || '';
-  return (key && state.orgs[key]) || '';
 }
 
 function subjectId() {
@@ -542,7 +528,6 @@ function stateView() {
     needsFolder: !!state.oauthToken && !folder,
     error: state.error || '',
     models: SUBSCRIPTION_MODELS.map((m) => ({ name: m.name, uri: folder ? `gpt://${folder}/${m.slug}` : '' })),
-    org: currentOrg(),
     llmToken: state.llmTokenError
       ? { error: state.llmTokenError }
       : state.llmTokenAt ? { ok: true, at: state.llmTokenAt } : null,
@@ -799,33 +784,6 @@ export function apply(ctx) {
           return;
         }
         state.folderId = folder;
-        saveSettings();
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-        res.end(JSON.stringify(stateView()));
-      },
-    }),
-    ctx.webServer.register({
-      kind: 'exact',
-      path: '/ai-studio/org',
-      auth: 'anonymous',
-      handler: async (req, res) => {
-        if (req.method !== 'POST') {
-          res.writeHead(405, { 'content-type': 'application/json' }).end('{"error":"method"}');
-          return;
-        }
-        let body = '';
-        for await (const chunk of req) body += chunk;
-        let org = '';
-        try { org = String(JSON.parse(body || '{}').org || '').trim().slice(0, 100); } catch {}
-        const acc = state.account;
-        const key = (acc && (acc.email || acc.login)) || '';
-        if (!key) {
-          res.writeHead(400, { 'content-type': 'application/json' });
-          res.end('{"error":"no account"}');
-          return;
-        }
-        if (org) state.orgs[key] = org;
-        else delete state.orgs[key];
         saveSettings();
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
         res.end(JSON.stringify(stateView()));

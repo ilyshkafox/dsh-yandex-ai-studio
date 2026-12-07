@@ -10,9 +10,6 @@ sidebar's bottom-left corner.
   as colored bars: green at 50% and above, yellow from 10% to 50%, red below 10%.
   When the quota is fully used up (0% left), the bar is filled with red entirely.
 - The reset time of each window (hover the ⓘ icon), rendered in your local time zone.
-- An optional per-account organization name, shown as the second line under the
-  account name. The public AI Studio API does not expose the legal entity name,
-  so the value is stored per account in the plugin settings.
 
 ## Usage
 
@@ -73,9 +70,6 @@ expired token.
   зелёный — от 50%, жёлтый — от 10% до 50%, красный — ниже 10%. Когда лимит
   исчерпан (осталось 0%), полоса заполняется красным целиком.
 - Время сброса каждого окна (иконка ⓘ) в вашем часовом поясе.
-- Название организации для конкретного аккаунта, показывается второй строкой под
-  именем. Публичный API AI Studio не отдаёт название юрлица, поэтому значение
-  хранится по каждому аккаунту в настройках плагина.
 
 ## Использование
 
