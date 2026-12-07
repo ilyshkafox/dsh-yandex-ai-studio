@@ -353,7 +353,26 @@ async function ensureIam(force = false) {
 // token (yc CLI when available, OAuth exchange otherwise) and store it through
 // the credentials service. The name matches the pi-ai route's apiKeyEnv.
 const LLM_TOKEN_REF = 'YANDEX_AI_STUDIO_API_KEY';
+// The OAuth sign-in token is persisted in the local credential store so that
+// plugin updates and DSH restarts do not log the user out. Logout clears it.
+const OAUTH_TOKEN_REF = 'YANDEX_AI_STUDIO_OAUTH_TOKEN';
 let hostCtx = null;
+
+function credentialService() {
+  return hostCtx && typeof hostCtx.get === 'function' ? hostCtx.get('credentials') : undefined;
+}
+
+async function persistOauthToken(token) {
+  const credentials = credentialService();
+  if (!credentials || !token) return;
+  try { await credentials.set(OAUTH_TOKEN_REF, token); } catch {}
+}
+
+async function clearPersistedOauthToken() {
+  const credentials = credentialService();
+  if (!credentials) return;
+  try { await credentials.unset(OAUTH_TOKEN_REF); } catch {}
+}
 
 async function refreshLlmToken() {
   const credentials = hostCtx && typeof hostCtx.get === 'function'
@@ -589,6 +608,8 @@ function startLogin() {
         throw new Error(`OAuth: ${response.status} ${body.error_description || body.error || JSON.stringify(body)}`);
       }
       state.oauthToken = body.access_token;
+      // Persist for the next activation (plugin update / DSH restart).
+      void persistOauthToken(body.access_token);
       state.iamToken = '';
       state.account = (await fetchYcAccount())
         || (await fetchUserInfo(state.oauthToken))
@@ -649,6 +670,7 @@ function startLogin() {
 }
 
 async function logout() {
+  void clearPersistedOauthToken();
   state.oauthToken = '';
   state.iamToken = '';
   state.iamExpiresAt = 0;
@@ -746,6 +768,36 @@ export function apply(ctx) {
       },
     }),
   ];
+  // Restore a persisted sign-in so plugin updates and DSH restarts keep the
+  // user logged in. The token lives in the local credential store; the slow
+  // account/usage refresh runs in the background.
+  void (async () => {
+    const credentials = credentialService();
+    if (!credentials || state.oauthToken) return;
+    let token = '';
+    try {
+      const resolved = await credentials.resolve(OAUTH_TOKEN_REF);
+      token = resolved && resolved.value ? resolved.value : '';
+    } catch {}
+    if (!token) return;
+    state.oauthToken = token;
+    try {
+      state.account = (await fetchYcAccount())
+        || (await fetchUserInfo(token))
+        || (await fetchAccount(token))
+        || null;
+    } catch {}
+    void (async () => {
+      try {
+        await refreshUsage();
+        await enrichAccount();
+        state.error = '';
+      } catch (error) {
+        state.error = error.message;
+      }
+    })();
+  })();
+
   // Seed the DSH model route credential shortly after activation, then keep it
   // fresh: IAM tokens live at most 12 hours, refresh every 6.
   const seed = setTimeout(() => { void refreshLlmToken(); }, 3000);
