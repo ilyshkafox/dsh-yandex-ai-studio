@@ -141,6 +141,8 @@ const state = {
   error: '',
   pending: false,
   loginUrl: '',
+  llmTokenAt: 0,
+  llmTokenError: '',
 };
 
 const SERVER_KEY = Symbol.for('dsh.yandex-ai-studio.loginServer');
@@ -343,6 +345,31 @@ async function ensureIam(force = false) {
   return state.iamToken;
 }
 
+// --- DSH model route integration ---------------------------------------------
+// The DSH model system routes requests through provider adapters; the pi-ai
+// adapter can serve the Yandex AI Studio OpenAI-compatible endpoint. That route
+// authenticates with a Bearer credential that must stay fresh — IAM tokens live
+// at most 12 hours. The plugin keeps the credential reference populated: mint a
+// token (yc CLI when available, OAuth exchange otherwise) and store it through
+// the credentials service. The name matches the pi-ai route's apiKeyEnv.
+const LLM_TOKEN_REF = 'YANDEX_AI_STUDIO_API_KEY';
+let hostCtx = null;
+
+async function refreshLlmToken() {
+  const credentials = hostCtx && typeof hostCtx.get === 'function'
+    ? hostCtx.get('credentials')
+    : undefined;
+  if (!credentials) return;
+  try {
+    const token = await ensureIam(true);
+    await credentials.set(LLM_TOKEN_REF, token);
+    state.llmTokenAt = Date.now();
+    state.llmTokenError = '';
+  } catch (error) {
+    state.llmTokenError = error && error.message ? error.message : String(error);
+  }
+}
+
 async function fetchUserInfo(oauthToken) {
   for (const url of ['https://auth.cloud.yandex.ru/userinfo', 'https://login.yandex.ru/info?format=json']) {
     try {
@@ -448,6 +475,9 @@ function stateView() {
     needsFolder: !!state.oauthToken && !folder,
     error: state.error || '',
     models: SUBSCRIPTION_MODELS.map((m) => ({ name: m.name, uri: folder ? `gpt://${folder}/${m.slug}` : '' })),
+    llmToken: state.llmTokenError
+      ? { error: state.llmTokenError }
+      : state.llmTokenAt ? { ok: true, at: state.llmTokenAt } : null,
   };
 }
 
@@ -567,6 +597,8 @@ function startLogin() {
       state.pending = false;
       state.error = '';
       finish({ ok: true });
+      // Keep the DSH model route credential fresh after a new login.
+      void refreshLlmToken();
       // Limits are slow; fetch them in the background so the panel switches to
       // the account immediately.
       void (async () => {
@@ -645,6 +677,7 @@ async function refreshUsage() {
 export const inject = ['webServer'];
 
 export function apply(ctx) {
+  hostCtx = ctx;
   const disposers = [
     ctx.webServer.register({
       kind: 'exact',
@@ -713,7 +746,14 @@ export function apply(ctx) {
       },
     }),
   ];
+  // Seed the DSH model route credential shortly after activation, then keep it
+  // fresh: IAM tokens live at most 12 hours, refresh every 6.
+  const seed = setTimeout(() => { void refreshLlmToken(); }, 3000);
+  seed.unref?.();
+  const llmTimer = setInterval(() => { void refreshLlmToken(); }, 6 * 60 * 60 * 1000);
   ctx.effect(() => () => {
+    clearTimeout(seed);
+    clearInterval(llmTimer);
     for (const dispose of disposers) dispose();
     closeLoginServer();
   });

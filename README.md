@@ -37,6 +37,18 @@ sidebar's bottom-left corner.
 - The only persisted setting is the folder id, stored in `yandex-ai-studio.json`
   inside the DSH profile directory.
 
+## DSH model routes (optional)
+
+The plugin can also feed your AI Studio subscription models into the DSH model
+picker. In DSH Settings → Models, declare a custom pi-ai provider route for
+`https://apps.ai.api.cloud.yandex.net/v1` (OpenAI Chat Completions) with the
+`OpenAI-Project: <folder-id>` header and the subscription models as
+`gpt://<folder-id>/<model>/latest` ids. Point the route's credential reference
+at `YANDEX_AI_STUDIO_API_KEY`: the plugin then mints a fresh IAM token (via the
+`yc` CLI when installed, otherwise by exchanging the panel sign-in token) and
+keeps that credential updated every six hours, so model calls never fail on an
+expired token.
+
 ## Limitations
 
 - Sign-in does not persist across DSH restarts — sign in again after a restart.
@@ -85,6 +97,18 @@ sidebar's bottom-left corner.
   из его конфигурации. Иначе используется OAuth-токен напрямую.
 - Единственная сохраняемая настройка — identifier каталога; она хранится в файле
   `yandex-ai-studio.json` в каталоге профиля DSH.
+
+## Маршруты моделей DSH (опционально)
+
+Плагин умеет подключать модели вашей подписки AI Studio к выбору моделей в DSH.
+В настройках DSH (Models) создайте свой маршрут pi-ai для
+`https://apps.ai.api.cloud.yandex.net/v1` (OpenAI Chat Completions) с заголовком
+`OpenAI-Project: <folder-id>` и моделями подписки в виде id
+`gpt://<folder-id>/<модель>/latest`. Укажите для маршрута учётную запись
+`YANDEX_AI_STUDIO_API_KEY` — тогда плагин будет выпускать свежий IAM-токен (через
+CLI `yc`, если он установлен, иначе обменом токеном входа из панели) и обновлять
+эту учётную запись каждые шесть часов, чтобы запросы к моделям не падали из-за
+истёкшего токена.
 
 ## Ограничения
 
