@@ -1,0 +1,707 @@
+/**
+ * Yandex AI Studio: sign-in, account and subscription limits in the sidebar.
+ *
+ * Portable by design: no user-specific paths. The yc CLI (when present on PATH)
+ * is used only to mint an IAM token and read the account; the folder id comes
+ * from YC_FOLDER_ID, plugin settings stored in the profile directory, or a
+ * value the user enters in the panel.
+ */
+import { createServer } from 'node:http';
+import { createHash, randomBytes } from 'node:crypto';
+import { spawn, execSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+const AUTHORIZE_URL = 'https://auth.cloud.yandex.ru/oauth/authorize';
+const TOKEN_URL = 'https://auth.cloud.yandex.ru/oauth/token';
+const PASSPORT_AUTHORIZE_URL = 'https://oauth.yandex.ru/authorize';
+const PASSPORT_TOKEN_URL = 'https://oauth.yandex.ru/token';
+const IAM_URL = 'https://iam.api.cloud.yandex.net/iam/v1/tokens';
+const USAGE_URL = 'https://apps.ai.api.cloud.yandex.net/v1/api/codex/usage';
+const REDIRECT_URI = 'http://localhost:1455/auth/callback';
+const CALLBACK_TIMEOUT_MS = 10 * 60 * 1000;
+const IAM_TTL_MS = 11 * 60 * 60 * 1000;
+const USAGE_FRESH_MS = 15 * 1000;
+
+// "cloud" reuses the ycodex OAuth client and needs no secret; "passport" uses
+// an OAuth app registered on oauth.yandex.ru, whose token IAM accepts directly.
+function oauthProvider() {
+  return process.env.YC_OAUTH_PROVIDER === 'passport' ? 'passport' : 'cloud';
+}
+
+function authorizeBase() {
+  return oauthProvider() === 'passport' ? PASSPORT_AUTHORIZE_URL : AUTHORIZE_URL;
+}
+
+function tokenBase() {
+  return oauthProvider() === 'passport' ? PASSPORT_TOKEN_URL : TOKEN_URL;
+}
+
+/**
+ * Default browser's executable path, read from the http URL association.
+ * Cached: undefined = not tried yet, null = not found, string = path.
+ */
+let browserExeCache;
+function getBrowserExe() {
+  if (browserExeCache !== undefined) return browserExeCache;
+  browserExeCache = null;
+  try {
+    const progIdOut = execSync(
+      'reg query "HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice" /v ProgId',
+      { encoding: 'utf8', windowsHide: true, timeout: 5000 },
+    );
+    const m = progIdOut.match(/ProgId\s+REG_SZ\s+(\S+)/);
+    if (!m) return null;
+    const cmdOut = execSync(
+      `reg query "HKCR\\${m[1]}\\shell\\open\\command" /ve`,
+      { encoding: 'utf8', windowsHide: true, timeout: 5000 },
+    );
+    const cm = cmdOut.match(/REG_SZ\s+(.+)/);
+    if (!cm) return null;
+    const cmdLine = cm[1].trim();
+    const qm = cmdLine.match(/^"([^"]+)"/);
+    browserExeCache = qm ? qm[1] : cmdLine.split(/\s+/)[0];
+    return browserExeCache;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Open the authorize URL in the user's default browser, launched from the host
+ * process. The DSH GUI is Electron and blocks window.open / target=_blank, so
+ * the browser has to be started here.
+ *
+ * On Windows we prefer asking the browser for a NEW window (--new-window): a
+ * fresh top-level window is placed in the foreground, whereas handing the URL
+ * to the already-running browser opens a background tab hidden behind the DSH
+ * window. Falls back to the shell default (Start-Process) otherwise.
+ */
+function openBrowser(url) {
+  const opts = { detached: true, stdio: 'ignore' };
+  const shellDefault = () => {
+    try {
+      if (process.platform === 'win32') {
+        const psUrl = String(url).replace(/'/g, "''");
+        spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Start-Process '${psUrl}'`], opts).unref();
+      } else if (process.platform === 'darwin') {
+        spawn('open', [url], opts).unref();
+      } else {
+        spawn('xdg-open', [url], opts).unref();
+      }
+    } catch {}
+  };
+  try {
+    if (process.platform === 'win32') {
+      const exe = getBrowserExe();
+      if (exe) {
+        try {
+          const child = spawn(exe, ['--new-window', url], opts);
+          child.on('error', () => shellDefault());
+          child.unref();
+          return true;
+        } catch { /* fall through to the shell default */ }
+      }
+      shellDefault();
+      return true;
+    }
+    if (process.platform === 'darwin') {
+      spawn('open', [url], opts).unref();
+      return true;
+    }
+    spawn('xdg-open', [url], opts).unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const state = {
+  oauthToken: '',
+  iamToken: '',
+  iamExpiresAt: 0,
+  account: null,
+  usage: null,
+  usageAt: 0,
+  usageBusy: false,
+  folderId: '',
+  error: '',
+  pending: false,
+  loginUrl: '',
+};
+
+const SERVER_KEY = Symbol.for('dsh.yandex-ai-studio.loginServer');
+
+function closeLoginServer() {
+  const server = globalThis[SERVER_KEY];
+  if (server) {
+    try { server.close(); } catch {}
+    globalThis[SERVER_KEY] = null;
+  }
+}
+
+function clientId() {
+  return process.env.YC_OAUTH_CLIENT_ID || 'yc.oauth.ai-agents';
+}
+
+function ycConfig() {
+  try {
+    return readFileSync(join(homedir(), '.config', 'yandex-cloud', 'config.yaml'), 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+function settingsPath() {
+  const dir = process.env.DSH_PROFILE_DIR;
+  return dir ? join(dir, 'yandex-ai-studio.json') : '';
+}
+
+function loadSettings() {
+  const path = settingsPath();
+  if (!path) return;
+  try {
+    const data = JSON.parse(readFileSync(path, 'utf8'));
+    if (data && typeof data.folderId === 'string') state.folderId = data.folderId;
+  } catch {}
+}
+
+function saveSettings() {
+  const path = settingsPath();
+  if (!path) return;
+  try { writeFileSync(path, JSON.stringify({ folderId: state.folderId }, null, 2)); } catch {}
+}
+
+loadSettings();
+
+function folderId() {
+  if (process.env.YC_FOLDER_ID) return process.env.YC_FOLDER_ID;
+  if (state.folderId) return state.folderId;
+  const match = ycConfig().match(/folder-id:\s*([\w-]+)/);
+  return match ? match[1] : '';
+}
+
+function subjectId() {
+  const match = ycConfig().match(/subject-id:\s*([\w-]+)/);
+  return match ? match[1] : '';
+}
+
+async function readJson(response) {
+  const text = await response.text();
+  try { return JSON.parse(text); } catch { return { raw: text }; }
+}
+
+function decodeIdToken(idToken) {
+  try {
+    return JSON.parse(Buffer.from(idToken.split('.')[1], 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+async function fetchAccount(oauthToken) {
+  try {
+    const response = await fetch('https://login.yandex.ru/info?format=json', {
+      headers: { Authorization: `OAuth ${oauthToken}` },
+    });
+    if (!response.ok) return null;
+    const info = await readJson(response);
+    const account = {
+      name: [info.first_name, info.last_name].filter(Boolean).join(' ') || info.display_name || info.login || '',
+      login: info.login || '',
+      email: (info.emails && info.emails[0]) || info.default_email || '',
+      avatar: info.is_avatar_empty || !info.default_avatar_id
+        ? ''
+        : `https://avatars.yandex.net/get-yapic/${info.default_avatar_id}/islands-50`,
+    };
+    return account.name || account.login ? account : null;
+  } catch {
+    return null;
+  }
+}
+
+function accountFromIdToken(idToken) {
+  const claims = idToken ? decodeIdToken(idToken) : null;
+  if (!claims) return null;
+  const name = claims.name || [claims.given_name, claims.family_name].filter(Boolean).join(' ')
+    || claims.preferred_username || claims.email || '';
+  if (!name) return null;
+  return { name, login: claims.preferred_username || '', email: claims.email || '', avatar: claims.picture || '' };
+}
+
+function ycCandidates() {
+  return [process.env.YC_BIN, 'yc'].filter(Boolean);
+}
+
+function runYcJson(args) {
+  const attempt = (bin) => new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { windowsHide: true });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (chunk) => { out += chunk; });
+    child.stderr.on('data', (chunk) => { err += chunk; });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0) {
+        reject(new Error(err.trim() || `yc exit ${code}`));
+        return;
+      }
+      try { resolve(JSON.parse(out)); } catch (error) { reject(error); }
+    });
+  });
+  return ycCandidates().reduce(
+    (previous, bin) => previous.catch(() => attempt(bin)),
+    Promise.reject(new Error('yc not found')),
+  );
+}
+
+async function fetchYcAccount() {
+  const subject = subjectId();
+  if (!subject) return null;
+  try {
+    const data = await runYcJson(['iam', 'user-account', 'get', subject, '--format', 'json']);
+    const saml = data.saml_user_account;
+    if (saml) {
+      const attributes = saml.attributes || {};
+      const value = (key) => {
+        const attribute = attributes[key];
+        const values = attribute && attribute.value;
+        return (values && values[0]) || '';
+      };
+      return {
+        name: value('name') || [value('firstName'), value('lastName')].filter(Boolean).join(' '),
+        email: value('email') || saml.name_id || '',
+        login: saml.name_id || '',
+        avatar: '',
+      };
+    }
+    const passport = data.yandex_passport_user_account;
+    if (passport) {
+      return { name: passport.login || '', email: passport.email || '', login: passport.login || '', avatar: '' };
+    }
+  } catch {}
+  return null;
+}
+
+function mintIamFromYc() {
+  const attempt = (bin) => new Promise((resolve, reject) => {
+    const child = spawn(bin, ['iam', 'create-token'], { windowsHide: true });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (chunk) => { out += chunk; });
+    child.stderr.on('data', (chunk) => { err += chunk; });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      const token = out.trim();
+      if (code === 0 && token.startsWith('t1.')) resolve(token);
+      else reject(new Error(err.trim() || `yc exit ${code}`));
+    });
+  });
+  return ycCandidates().reduce(
+    (previous, bin) => previous.catch(() => attempt(bin)),
+    Promise.reject(new Error('yc not found')),
+  );
+}
+
+async function ensureIam(force = false) {
+  if (!force && state.iamToken && Date.now() < state.iamExpiresAt - 5 * 60 * 1000) return state.iamToken;
+  let ycError = '';
+  try {
+    const token = await mintIamFromYc();
+    state.iamToken = token;
+    state.iamExpiresAt = Date.now() + IAM_TTL_MS;
+    return token;
+  } catch (error) {
+    ycError = error.message;
+  }
+  if (!state.oauthToken) throw new Error(`IAM: ${ycError}`);
+  const response = await fetch(IAM_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ yandexPassportOauthToken: state.oauthToken }),
+  });
+  const body = await readJson(response);
+  if (!response.ok || !body.iamToken) {
+    throw new Error(`IAM: ${response.status} ${body.error_description || body.error || body.message || JSON.stringify(body)}`
+      + (ycError ? ` (yc: ${ycError})` : ''));
+  }
+  state.iamToken = body.iamToken;
+  state.iamExpiresAt = Date.parse(body.expiresAt) || Date.now() + 60 * 60 * 1000;
+  return state.iamToken;
+}
+
+async function fetchUserInfo(oauthToken) {
+  for (const url of ['https://auth.cloud.yandex.ru/userinfo', 'https://login.yandex.ru/info?format=json']) {
+    try {
+      const response = await fetch(url, { headers: { Authorization: `Bearer ${oauthToken}` } });
+      if (!response.ok) continue;
+      const info = await readJson(response);
+      const name = info.name
+        || [info.given_name, info.family_name].filter(Boolean).join(' ')
+        || info.preferred_username || info.login || '';
+      if (!name) continue;
+      return {
+        name,
+        email: info.email || '',
+        login: info.preferred_username || info.login || '',
+        avatar: info.picture || '',
+      };
+    } catch {}
+  }
+  return null;
+}
+
+async function fetchUsage() {
+  const folder = folderId();
+  if (!folder) throw new Error('Не указан folder-id');
+  const attempts = [];
+  try {
+    attempts.push({ kind: 'iam', token: await ensureIam() });
+  } catch {}
+  if (state.oauthToken) attempts.push({ kind: 'oauth', token: state.oauthToken });
+  if (!attempts.length) throw new Error('Нет токена для запроса лимитов');
+  let lastError = '';
+  for (const attempt of attempts) {
+    const response = await fetch(USAGE_URL, {
+      headers: { Authorization: `Bearer ${attempt.token}`, 'x-folder-id': folder },
+    });
+    const body = await readJson(response);
+    if (response.ok) {
+      state.usage = body;
+      state.usageAt = Date.now();
+      return body;
+    }
+    lastError = `${response.status} ${body.error?.message || JSON.stringify(body)}`;
+  }
+  throw new Error(`Usage: ${lastError}`);
+}
+
+async function enrichAccount() {
+  try {
+    const token = await ensureIam();
+    const cloudsResponse = await fetch('https://resource-manager.api.cloud.yandex.net/resource-manager/v1/clouds', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!cloudsResponse.ok) return;
+    const clouds = await readJson(cloudsResponse);
+    const list = (clouds && clouds.clouds) || [];
+    const wantedMatch = ycConfig().match(/cloud-id:\s*([\w-]+)/);
+    const wanted = process.env.YC_CLOUD_ID || (wantedMatch ? wantedMatch[1] : '');
+    const cloud = list.find((item) => item.id === wanted) || list[0];
+    let orgName = '';
+    if (cloud && cloud.organizationId) {
+      const orgsResponse = await fetch('https://organization-manager.api.cloud.yandex.net/organization-manager/v1/organizations', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (orgsResponse.ok) {
+        const orgs = await readJson(orgsResponse);
+        const org = ((orgs && orgs.organizations) || []).find((item) => item.id === cloud.organizationId);
+        orgName = (org && org.name) || '';
+      }
+    }
+    state.account = {
+      name: '', login: '', email: '', avatar: '',
+      ...(state.account || {}),
+      org: orgName || (cloud && cloud.name) || '',
+    };
+  } catch {}
+}
+
+function limitsView() {
+  const rate = state.usage?.rate_limit;
+  if (!rate) return null;
+  const pick = (window) => window ? {
+    usedPercent: window.used_percent,
+    resetAt: window.reset_at,
+    windowSeconds: window.limit_window_seconds,
+  } : null;
+  return {
+    plan: state.usage.plan_type || '',
+    allowed: !!rate.allowed,
+    primary: pick(rate.primary_window),
+    secondary: pick(rate.secondary_window),
+  };
+}
+
+function stateView() {
+  const folder = folderId();
+  return {
+    loggedIn: !!state.oauthToken,
+    pending: state.pending,
+    loginUrl: state.pending ? state.loginUrl : '',
+    account: state.account,
+    limits: limitsView(),
+    folderId: folder,
+    needsFolder: !!state.oauthToken && !folder,
+    error: state.error || '',
+  };
+}
+
+function json(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+function callbackPage(result) {
+  const ok = !!(result && result.ok);
+  const text = ok
+    ? 'Вход выполнен.'
+    : `Вход не завершён: ${(result && result.detail) || 'неизвестная ошибка'}`;
+  const color = ok ? '#111' : '#d9534f';
+  // This tab was opened by the host (not by a script), so window.close() will
+  // not work here; just tell the user they can close it and return to DSH.
+  const hint = ok
+    ? 'Можно закрыть эту вкладку и вернуться в DSH.'
+    : 'Эту вкладку можно закрыть вручную.';
+  return '<!doctype html><meta charset="utf-8"><title>AI Studio</title>'
+    + `<body style="font:16px system-ui;padding:40px;color:${color}">${text}`
+    + `<p style="font-size:13px;color:#666">${hint}</p>`;
+}
+
+function startLogin() {
+  if (state.pending) return { started: true, url: state.loginUrl };
+  closeLoginServer();
+  state.error = '';
+  state.pending = true;
+  const verifier = randomBytes(48).toString('base64url');
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const oauthState = randomBytes(16).toString('base64url');
+  const params = new URLSearchParams({
+    response_type: 'code',
+    client_id: clientId(),
+    redirect_uri: REDIRECT_URI,
+    scope: oauthProvider() === 'passport'
+      ? (process.env.YC_OAUTH_SCOPE || 'login:email login:info')
+      : 'openid',
+    state: oauthState,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    prompt: 'select_account',
+  });
+  const authorize = `${authorizeBase()}?${params}`;
+  state.loginUrl = authorize;
+  let settled = false;
+
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url || '/', 'http://localhost');
+    if (url.pathname !== '/auth/callback') {
+      res.writeHead(404).end('Not found');
+      return;
+    }
+    const code = url.searchParams.get('code');
+    const error = url.searchParams.get('error');
+    const returnedState = url.searchParams.get('state');
+    // A prefetch or favicon-style request must not settle the pending login.
+    if (!code && !error) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(callbackPage(null));
+      return;
+    }
+    if (settled) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(callbackPage({ ok: false, detail: 'сессия входа уже закрыта, нажмите «Войти» ещё раз' }));
+      return;
+    }
+    settled = true;
+    clearTimeout(timer);
+    server.close();
+    globalThis[SERVER_KEY] = null;
+    const finish = (result) => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(callbackPage(result));
+    };
+    if (error) {
+      state.error = `Вход отклонён: ${error}`;
+      state.pending = false;
+      finish({ ok: false, detail: error });
+      return;
+    }
+    if (!code || returnedState !== oauthState) {
+      state.error = 'Обратный вызов без кода или с неверным state';
+      state.pending = false;
+      finish({ ok: false, detail: 'неверный state или код; нажмите «Войти» ещё раз' });
+      return;
+    }
+    try {
+      const form = new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        client_id: clientId(),
+        redirect_uri: REDIRECT_URI,
+        code_verifier: verifier,
+      });
+      if (oauthProvider() === 'passport' && process.env.YC_OAUTH_CLIENT_SECRET) {
+        form.set('client_secret', process.env.YC_OAUTH_CLIENT_SECRET);
+      }
+      const response = await fetch(tokenBase(), {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: form,
+      });
+      const body = await readJson(response);
+      if (!response.ok || !body.access_token) {
+        throw new Error(`OAuth: ${response.status} ${body.error_description || body.error || JSON.stringify(body)}`);
+      }
+      state.oauthToken = body.access_token;
+      state.iamToken = '';
+      state.account = (await fetchYcAccount())
+        || (await fetchUserInfo(state.oauthToken))
+        || (await fetchAccount(state.oauthToken))
+        || accountFromIdToken(body.id_token);
+      state.pending = false;
+      state.error = '';
+      finish({ ok: true });
+      // Limits are slow; fetch them in the background so the panel switches to
+      // the account immediately.
+      void (async () => {
+        try {
+          await refreshUsage();
+          await enrichAccount();
+          state.error = '';
+        } catch (error) {
+          state.error = error.message;
+        }
+      })();
+    } catch (error) {
+      state.error = error.message;
+      state.pending = false;
+      finish({ ok: false, detail: error.message });
+    }
+  });
+
+  const timer = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    server.close();
+    globalThis[SERVER_KEY] = null;
+    state.pending = false;
+    state.error = 'Время ожидания входа истекло';
+  }, CALLBACK_TIMEOUT_MS);
+
+  let retried = false;
+  server.on('error', (error) => {
+    if (error.code === 'EADDRINUSE' && !retried && !settled) {
+      retried = true;
+      setTimeout(() => { if (!settled) server.listen(1455); }, 600);
+      return;
+    }
+    globalThis[SERVER_KEY] = null;
+    state.pending = false;
+    state.error = error.code === 'EADDRINUSE'
+      ? 'Порт 1455 занят другим процессом. Закройте его (или перезапустите DSH) и нажмите «Войти» снова.'
+      : `Локальный порт 1455 недоступен: ${error.message}`;
+  });
+
+  // Listen on both loopback families: browsers may resolve `localhost` to ::1
+  // while the redirect_uri stays http://localhost:1455/auth/callback.
+  server.listen(1455);
+  globalThis[SERVER_KEY] = server;
+
+  return { started: true, url: authorize };
+}
+
+async function logout() {
+  state.oauthToken = '';
+  state.iamToken = '';
+  state.iamExpiresAt = 0;
+  state.account = null;
+  state.usage = null;
+  state.usageAt = 0;
+  state.error = '';
+  state.loginUrl = '';
+  return { ok: true };
+}
+
+async function refreshUsage() {
+  if (state.usageBusy) return stateView();
+  state.usageBusy = true;
+  try {
+    await fetchUsage();
+    state.error = '';
+  } catch (error) {
+    state.error = error.message;
+  } finally {
+    state.usageBusy = false;
+  }
+  return stateView();
+}
+
+export const inject = ['webServer'];
+
+export function apply(ctx) {
+  const disposers = [
+    ctx.webServer.register({
+      kind: 'exact',
+      path: '/ai-studio/state',
+      auth: 'anonymous',
+      resource: async () => {
+        if (state.oauthToken && !state.account) state.account = await fetchYcAccount();
+        if (state.oauthToken && !state.usageBusy && Date.now() - state.usageAt > USAGE_FRESH_MS) {
+          await refreshUsage();
+        }
+        return json(stateView());
+      },
+    }),
+    ctx.webServer.register({
+      kind: 'exact',
+      path: '/ai-studio/login',
+      auth: 'anonymous',
+      handler: (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { 'content-type': 'application/json' }).end('{"error":"method"}');
+          return;
+        }
+        const { url } = startLogin();
+        // Open the system browser from the host; the GUI stays untouched.
+        openBrowser(url);
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end('{"started":true}');
+      },
+    }),
+    ctx.webServer.register({
+      kind: 'exact',
+      path: '/ai-studio/folder',
+      auth: 'anonymous',
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { 'content-type': 'application/json' }).end('{"error":"method"}');
+          return;
+        }
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        let folder = '';
+        try { folder = String(JSON.parse(body || '{}').folderId || '').trim(); } catch {}
+        if (!/^[\w-]{5,64}$/.test(folder)) {
+          res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+          res.end('{"error":"bad folder id"}');
+          return;
+        }
+        state.folderId = folder;
+        saveSettings();
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(stateView()));
+      },
+    }),
+    ctx.webServer.register({
+      kind: 'exact',
+      path: '/ai-studio/logout',
+      auth: 'anonymous',
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { 'content-type': 'application/json' }).end('{"error":"method"}');
+          return;
+        }
+        await logout();
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end('{"ok":true}');
+      },
+    }),
+  ];
+  ctx.effect(() => () => {
+    for (const dispose of disposers) dispose();
+    closeLoginServer();
+  });
+}

@@ -1,0 +1,224 @@
+window.__ModuleLoader__.load({
+  id: '@local/dsh-yandex-ai-studio',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+
+    const fmtReset = (seconds) => {
+      if (!seconds) return '';
+      return new Date(seconds * 1000).toLocaleString(undefined, {
+        day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+      });
+    };
+
+    const windowLabel = (windowSeconds) => {
+      if (!windowSeconds) return '';
+      if (windowSeconds <= 6 * 3600) return '5 ч';
+      if (windowSeconds <= 8 * 86400) return 'Неделя';
+      return `${Math.round(windowSeconds / 3600)} ч`;
+    };
+
+    const rowStyle = {
+      display: 'flex', alignItems: 'center', gap: 6, width: '100%',
+      fontSize: 11, lineHeight: 1.2, boxSizing: 'border-box',
+    };
+
+    function LimitRow({ title, limit }) {
+      if (!limit) return null;
+      const used = Math.max(0, Math.min(100, Number(limit.usedPercent) || 0));
+      const remaining = Math.max(0, Math.round((100 - used) * 10) / 10);
+      const reset = fmtReset(limit.resetAt);
+      // Remaining-amount colors: red below 10%, yellow 10–50%, green above.
+      const barColor = remaining < 10 ? '#d9534f' : remaining < 50 ? '#d29922' : '#3fb950';
+      // When the quota is exhausted (0% left), fill the whole track with red.
+      const exhausted = remaining <= 0;
+      return h('div', { style: rowStyle },
+        h('span', { style: { minWidth: 44, opacity: 0.75 } }, title),
+        h('div', {
+          style: { flex: 1, minWidth: 20, height: 4, borderRadius: 2, background: 'color-mix(in srgb, currentColor 18%, transparent)', overflow: 'hidden' },
+        }, h('div', { style: { width: `${exhausted ? 100 : remaining}%`, height: '100%', borderRadius: 2, background: barColor } })),
+        h('span', {
+          title: `Осталось ${remaining}% (израсходовано ${used}%)`,
+          style: { minWidth: 28, textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: barColor },
+        }, `${remaining}%`),
+        h('span', {
+          title: reset ? `Сброс: ${reset}` : 'Время сброса неизвестно',
+          'aria-label': reset ? `Сброс: ${reset}` : 'Время сброса неизвестно',
+          style: { cursor: 'help', opacity: 0.65, fontSize: 12 },
+        }, 'ⓘ'));
+    }
+
+    function Panel(props) {
+      const wide = props && props.wide;
+      const [view, setView] = React.useState(null);
+      const [busy, setBusy] = React.useState(false);
+      const [folderDraft, setFolderDraft] = React.useState('');
+      const poll = React.useRef(null);
+      const sawPending = React.useRef(false);
+
+      const load = React.useCallback(async () => {
+        try {
+          const response = await fetch('/ai-studio/state', { cache: 'no-store' });
+          setView(await response.json());
+        } catch {}
+      }, []);
+
+      React.useEffect(() => { load(); }, [load]);
+
+      const needLimits = !!(view && view.loggedIn && !view.limits);
+
+      React.useEffect(() => {
+        const delay = needLimits ? 3000 : 60_000;
+        const timer = setInterval(load, delay);
+        return () => clearInterval(timer);
+      }, [needLimits, load]);
+
+      const startPolling = () => {
+        setBusy(true);
+        sawPending.current = false;
+        if (poll.current) clearInterval(poll.current);
+        const started = Date.now();
+        poll.current = setInterval(async () => {
+          await load();
+          if (Date.now() - started > 10 * 60_000) { clearInterval(poll.current); setBusy(false); }
+        }, 2000);
+      };
+
+      // Stop the fast poll when the login attempt is over: either we are logged
+      // in, or the server saw the pending session appear and then finish it
+      // (success or failure). Checking `!view.pending` alone would clear the
+      // poll instantly on click, before the new tab has registered the session.
+      React.useEffect(() => {
+        if (!busy || !view) return;
+        if (view.pending) sawPending.current = true;
+        if (view.loggedIn || (sawPending.current && !view.pending)) {
+          if (poll.current) clearInterval(poll.current);
+          setBusy(false);
+        }
+      }, [busy, view]);
+
+      const logout = async () => {
+        try { await fetch('/ai-studio/logout', { method: 'POST' }); } catch {}
+        await load();
+      };
+
+      const saveFolder = async () => {
+        const folder = folderDraft.trim();
+        if (!folder) return;
+        try {
+          await fetch('/ai-studio/folder', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ folderId: folder }),
+          });
+          setFolderDraft('');
+          await load();
+        } catch {}
+      };
+
+      const buttonStyle = {
+        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+        width: '100%', height: 32, padding: '0 10px', boxSizing: 'border-box',
+        border: '1px solid color-mix(in srgb, currentColor 22%, transparent)',
+        borderRadius: 8, background: 'transparent', color: 'inherit', textDecoration: 'none',
+        font: 'inherit', fontSize: 12, cursor: 'pointer',
+      };
+
+      const openLogin = () => {
+        // Electron blocks window.open / target=_blank, so the HOST opens the
+        // system browser (in a new foreground window). We only trigger it and
+        // poll for the result.
+        startPolling();
+        fetch('/ai-studio/login', { method: 'POST' }).catch(() => {});
+      };
+
+      if (!wide) {
+        return h('button', {
+          type: 'button',
+          style: { ...buttonStyle, width: 32, height: 30, padding: 0 },
+          title: 'AI Studio', onClick: openLogin, 'aria-label': 'AI Studio',
+        }, h('span', { style: { fontSize: 14, lineHeight: 1 } }, '◎'));
+      }
+
+      const shell = (children) => h('div', {
+        style: { width: '100%', boxSizing: 'border-box', padding: '4px 8px 8px', display: 'flex', flexDirection: 'column', gap: 6 },
+      }, children);
+
+      if (!view || !view.loggedIn) {
+        const control = h('button', {
+          type: 'button', style: buttonStyle, onClick: openLogin,
+        }, busy ? 'Ожидание входа…' : 'Войти');
+        return shell([
+          control,
+          view && view.error ? h('div', { style: { fontSize: 10, color: '#d9534f', wordBreak: 'break-word' } }, view.error) : null,
+        ]);
+      }
+
+      const name = (view.account && (view.account.name || view.account.login || view.account.email)) || 'Яндекс';
+      const sub = (view.account && (view.account.email || view.account.org || view.account.login)) || '';
+      const avatar = (view.account && view.account.avatar) || '';
+      const initial = (name.trim().charAt(0) || '?').toUpperCase();
+      const limits = view.limits;
+
+      return shell([
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', boxSizing: 'border-box' } },
+          h('div', {
+            style: {
+              width: 28, height: 28, borderRadius: '50%', flex: '0 0 auto', overflow: 'hidden',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              background: '#1f6feb', color: '#fff', fontSize: 13, fontWeight: 600,
+            },
+          }, avatar
+            ? h('img', { src: avatar, alt: '', style: { width: 28, height: 28, objectFit: 'cover', display: 'block' } })
+            : initial),
+          h('div', { style: { minWidth: 0, flex: 1 } },
+            h('div', { style: { fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, name),
+            sub ? h('div', { style: { fontSize: 10, opacity: 0.6, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, sub) : null),
+          h('button', {
+            type: 'button', onClick: logout, title: 'Выйти', 'aria-label': 'Выйти',
+            style: {
+              border: 0, background: 'transparent', color: 'inherit', opacity: 0.7, cursor: 'pointer',
+              padding: 2, flex: '0 0 auto', marginLeft: 'auto', display: 'inline-flex', alignItems: 'center',
+            },
+          }, h('svg', {
+            width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+            strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+          },
+          h('path', { d: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4' }),
+          h('polyline', { points: '16 17 21 12 16 7' }),
+          h('line', { x1: 21, y1: 12, x2: 9, y2: 12 })))),
+        view.needsFolder ? h('div', { style: { display: 'flex', gap: 4, width: '100%' } },
+          h('input', {
+            value: folderDraft,
+            onChange: (event) => setFolderDraft(event.target.value),
+            placeholder: 'folder-id',
+            style: {
+              flex: 1, minWidth: 0, height: 24, padding: '0 6px', boxSizing: 'border-box',
+              border: '1px solid color-mix(in srgb, currentColor 22%, transparent)', borderRadius: 6,
+              background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11,
+            },
+          }),
+          h('button', {
+            type: 'button', onClick: saveFolder,
+            style: {
+              height: 24, padding: '0 8px', border: '1px solid color-mix(in srgb, currentColor 22%, transparent)',
+              borderRadius: 6, background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11, cursor: 'pointer',
+            },
+          }, 'OK')) : null,
+        limits && limits.primary ? h(LimitRow, { title: windowLabel(limits.primary.windowSeconds), limit: limits.primary }) : null,
+        limits && limits.secondary ? h(LimitRow, { title: windowLabel(limits.secondary.windowSeconds), limit: limits.secondary }) : null,
+        !limits ? h('div', { style: { fontSize: 10, opacity: 0.6 } }, 'Загрузка лимитов…') : null,
+        view.error ? h('div', { style: { fontSize: 10, color: '#d9534f', wordBreak: 'break-word' } }, view.error) : null,
+      ]);
+    }
+
+    return {
+      inject: ['slots'],
+      apply(ctx) {
+        ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
+          name: 'sidebar.footer.action', id: 'yandex-ai-studio', order: -10, label: 'AI Studio',
+        }, Panel));
+      },
+    };
+  },
+});

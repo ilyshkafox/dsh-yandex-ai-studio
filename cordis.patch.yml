@@ -1,0 +1,3 @@
+- insert:
+    - id: yandex-ai-studio
+      name: '@local/dsh-yandex-ai-studio'
