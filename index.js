@@ -374,6 +374,40 @@ async function clearPersistedOauthToken() {
   try { await credentials.unset(OAUTH_TOKEN_REF); } catch {}
 }
 
+// Restore the persisted sign-in after a plugin update or app restart. When the
+// credentials service has not mounted yet (cold-start ordering) it leaves
+// restoreDone false so the caller can retry.
+let restoreDone = false;
+
+async function restoreSignin() {
+  if (restoreDone || state.oauthToken) return;
+  const credentials = credentialService();
+  if (!credentials) return;
+  restoreDone = true;
+  let token = '';
+  try {
+    const resolved = await credentials.resolve(OAUTH_TOKEN_REF);
+    token = resolved && resolved.value ? resolved.value : '';
+  } catch {}
+  if (!token) return;
+  state.oauthToken = token;
+  try {
+    state.account = (await fetchYcAccount())
+      || (await fetchUserInfo(token))
+      || (await fetchAccount(token))
+      || null;
+  } catch {}
+  void (async () => {
+    try {
+      await refreshUsage();
+      await enrichAccount();
+      state.error = '';
+    } catch (error) {
+      state.error = error.message;
+    }
+  })();
+}
+
 async function refreshLlmToken() {
   const credentials = hostCtx && typeof hostCtx.get === 'function'
     ? hostCtx.get('credentials')
@@ -706,6 +740,8 @@ export function apply(ctx) {
       path: '/ai-studio/state',
       auth: 'anonymous',
       resource: async () => {
+        // Backstop for cold starts: also try to restore on every state poll.
+        void restoreSignin();
         if (state.oauthToken && !state.account) state.account = await fetchYcAccount();
         if (state.oauthToken && !state.usageBusy && Date.now() - state.usageAt > USAGE_FRESH_MS) {
           await refreshUsage();
@@ -768,35 +804,15 @@ export function apply(ctx) {
       },
     }),
   ];
-  // Restore a persisted sign-in so plugin updates and DSH restarts keep the
-  // user logged in. The token lives in the local credential store; the slow
-  // account/usage refresh runs in the background.
-  void (async () => {
-    const credentials = credentialService();
-    if (!credentials || state.oauthToken) return;
-    let token = '';
-    try {
-      const resolved = await credentials.resolve(OAUTH_TOKEN_REF);
-      token = resolved && resolved.value ? resolved.value : '';
-    } catch {}
-    if (!token) return;
-    state.oauthToken = token;
-    try {
-      state.account = (await fetchYcAccount())
-        || (await fetchUserInfo(token))
-        || (await fetchAccount(token))
-        || null;
-    } catch {}
-    void (async () => {
-      try {
-        await refreshUsage();
-        await enrichAccount();
-        state.error = '';
-      } catch (error) {
-        state.error = error.message;
-      }
-    })();
-  })();
+  // Restore a persisted sign-in; on a cold start the credentials service may
+  // mount after this plugin, so retry every 2 s until it shows up (max ~1 min).
+  void restoreSignin();
+  let restoreTries = 0;
+  const restoreTimer = setInterval(() => {
+    restoreTries += 1;
+    if (restoreDone || state.oauthToken || restoreTries > 30) { clearInterval(restoreTimer); return; }
+    void restoreSignin();
+  }, 2000);
 
   // Seed the DSH model route credential shortly after activation, then keep it
   // fresh: IAM tokens live at most 12 hours, refresh every 6.
@@ -806,6 +822,7 @@ export function apply(ctx) {
   ctx.effect(() => () => {
     clearTimeout(seed);
     clearInterval(llmTimer);
+    clearInterval(restoreTimer);
     for (const dispose of disposers) dispose();
     closeLoginServer();
   });
