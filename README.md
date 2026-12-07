@@ -25,11 +25,12 @@ sidebar's bottom-left corner.
 - Sign-in uses the public Yandex OAuth client `yc.oauth.ai-agents` (PKCE, loopback
   redirect on `http://localhost:1455`).
 - The OAuth sign-in token is persisted in DSH's local credential store
-  (`~/.dsh/.credentials.yaml`, readable only by your OS user) so that signing in
-  survives plugin updates and DSH restarts; logging out removes it. IAM tokens
-  are minted on demand and kept in memory. All tokens are sent only to Yandex
-  endpoints: Yandex ID (account info), the AI Studio usage API, and Resource
-  Manager / Organization Manager (cloud and organization names, for display).
+  (readable only by your OS user) so that signing in survives plugin updates
+  and DSH restarts; logging out removes it. IAM tokens are minted on demand;
+  the copy used by the model route is refreshed into the same store every six
+  hours. All tokens are sent only to Yandex endpoints: Yandex ID (account info),
+  the AI Studio usage API, and Resource Manager / Organization Manager (cloud
+  and organization names, for display).
 - If the Yandex Cloud CLI (`yc`) is installed and configured, it is used to mint a
   short-lived IAM token; folder and cloud ids may also be read from the yc config
   file. Otherwise the OAuth token is used directly.
@@ -86,12 +87,12 @@ expired token.
 - Вход выполняется через публичный OAuth-клиент Яндекса `yc.oauth.ai-agents`
   (PKCE, обратный адрес `http://localhost:1455`).
 - OAuth-токен входа сохраняется в локальном хранилище учётных данных DSH
-  (`~/.dsh/.credentials.yaml`, читается только вашим ОС-пользователем), чтобы
-  вход переживал обновления плагина и перезапуски DSH; выход из аккаунта его
-  удаляет. IAM-токены выпускаются по требованию и хранятся только в памяти.
-  Все токены отправляются только в эндпоинты Яндекса: Yandex ID (данные
-  аккаунта), API лимитов AI Studio, Resource Manager / Organization Manager
-  (имена облака и организации — для отображения).
+  (читается только вашим ОС-пользователем), чтобы вход переживал обновления
+  плагина и перезапуски DSH; выход из аккаунта его удаляет. IAM-токены
+  выпускаются по требованию; копия для маршрута моделей обновляется в том же
+  хранилище каждые шесть часов. Все токены отправляются только в эндпоинты
+  Яндекса: Yandex ID (данные аккаунта), API лимитов AI Studio, Resource Manager /
+  Organization Manager (имена облака и организации — для отображения).
 - Если установлен и настроен Yandex Cloud CLI (`yc`), он используется для выпуска
   короткоживущего IAM-токена; identifier'ы каталога и облака также могут читаться
   из его конфигурации. Иначе используется OAuth-токен напрямую.

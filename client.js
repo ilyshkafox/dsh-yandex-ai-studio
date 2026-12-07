@@ -56,6 +56,11 @@ window.__ModuleLoader__.load({
       const poll = React.useRef(null);
       const sawPending = React.useRef(false);
 
+      // Stop the login poll when the panel unmounts.
+      React.useEffect(() => () => {
+        if (poll.current) clearInterval(poll.current);
+      }, []);
+
       const load = React.useCallback(async () => {
         try {
           const response = await fetch('/ai-studio/state', { cache: 'no-store' });

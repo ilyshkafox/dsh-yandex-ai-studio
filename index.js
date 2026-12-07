@@ -8,7 +8,7 @@
  */
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
-import { spawn, execSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -43,20 +43,25 @@ function tokenBase() {
  * Cached: undefined = not tried yet, null = not found, string = path.
  */
 let browserExeCache;
+
+/** Run `reg` without a shell; ProgId values are validated before reuse. */
+function regQuery(args) {
+  const result = spawnSync('reg', args, { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+  return result && result.status === 0 ? String(result.stdout || '') : '';
+}
+
 function getBrowserExe() {
   if (browserExeCache !== undefined) return browserExeCache;
   browserExeCache = null;
   try {
-    const progIdOut = execSync(
-      'reg query "HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice" /v ProgId',
-      { encoding: 'utf8', windowsHide: true, timeout: 5000 },
-    );
-    const m = progIdOut.match(/ProgId\s+REG_SZ\s+(\S+)/);
+    const progIdOut = regQuery([
+      'query',
+      'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice',
+      '/v', 'ProgId',
+    ]);
+    const m = progIdOut.match(/ProgId\s+REG_SZ\s+([A-Za-z0-9._-]+)/);
     if (!m) return null;
-    const cmdOut = execSync(
-      `reg query "HKCR\\${m[1]}\\shell\\open\\command" /ve`,
-      { encoding: 'utf8', windowsHide: true, timeout: 5000 },
-    );
+    const cmdOut = regQuery(['query', `HKCR\\${m[1]}\\shell\\open\\command`, '/ve']);
     const cm = cmdOut.match(/REG_SZ\s+(.+)/);
     if (!cm) return null;
     const cmdLine = cm[1].trim();
@@ -117,18 +122,6 @@ function openBrowser(url) {
   }
 }
 
-// Subscription models per the official documentation (aistudio.yandex.ru →
-// «Подписки» → «Модели», December 2026). The live listing endpoint
-// (GET /v1/models) answers 403 for subscription tokens, so the list is
-// maintained manually here. Slugs come from the «Модели базового инстанса»
-// gallery page; «Alice AI Flash» matches the gallery's «Alice AI LLM Flash».
-const SUBSCRIPTION_MODELS = [
-  { name: 'GLM 5.4', slug: 'glm-5.4' },
-  { name: 'DeepSeek V4.1 Flash', slug: 'deepseek-v4.1-flash' },
-  { name: 'Qwen3.6 35B', slug: 'qwen3.6-35b-a3b' },
-  { name: 'Alice AI Flash', slug: 'aliceai-llm-flash' },
-];
-
 const state = {
   oauthToken: '',
   iamToken: '',
@@ -146,12 +139,16 @@ const state = {
 };
 
 const SERVER_KEY = Symbol.for('dsh.yandex-ai-studio.loginServer');
+const SERVER6_KEY = Symbol.for('dsh.yandex-ai-studio.loginServer6');
+let loginRetryTimer = null;
 
 function closeLoginServer() {
-  const server = globalThis[SERVER_KEY];
-  if (server) {
-    try { server.close(); } catch {}
-    globalThis[SERVER_KEY] = null;
+  for (const key of [SERVER_KEY, SERVER6_KEY]) {
+    const server = globalThis[key];
+    if (server) {
+      try { server.close(); } catch {}
+      globalThis[key] = null;
+    }
   }
 }
 
@@ -337,7 +334,7 @@ async function ensureIam(force = false) {
   });
   const body = await readJson(response);
   if (!response.ok || !body.iamToken) {
-    throw new Error(`IAM: ${response.status} ${body.error_description || body.error || body.message || JSON.stringify(body)}`
+    throw new Error(`IAM: ${response.status} ${body.error_description || body.error || body.message || 'error'}`
       + (ycError ? ` (yc: ${ycError})` : ''));
   }
   state.iamToken = body.iamToken;
@@ -378,17 +375,22 @@ async function clearPersistedOauthToken() {
 // credentials service has not mounted yet (cold-start ordering) it leaves
 // restoreDone false so the caller can retry.
 let restoreDone = false;
+let signinEpoch = 0;
 
 async function restoreSignin() {
   if (restoreDone || state.oauthToken) return;
   const credentials = credentialService();
   if (!credentials) return;
-  restoreDone = true;
+  const epoch = signinEpoch;
   let token = '';
   try {
     const resolved = await credentials.resolve(OAUTH_TOKEN_REF);
     token = resolved && resolved.value ? resolved.value : '';
-  } catch {}
+  } catch {
+    return; // transient failure: let the retry loop try again
+  }
+  if (epoch !== signinEpoch) return; // logged out while resolving
+  restoreDone = true;
   if (!token) return;
   state.oauthToken = token;
   try {
@@ -464,7 +466,7 @@ async function fetchUsage() {
       state.usageAt = Date.now();
       return body;
     }
-    lastError = `${response.status} ${body.error?.message || JSON.stringify(body)}`;
+    lastError = `${response.status} ${body.error?.message || body.error?.code || 'error'}`;
   }
   throw new Error(`Usage: ${lastError}`);
 }
@@ -527,7 +529,6 @@ function stateView() {
     folderId: folder,
     needsFolder: !!state.oauthToken && !folder,
     error: state.error || '',
-    models: SUBSCRIPTION_MODELS.map((m) => ({ name: m.name, uri: folder ? `gpt://${folder}/${m.slug}` : '' })),
     llmToken: state.llmTokenError
       ? { error: state.llmTokenError }
       : state.llmTokenAt ? { ok: true, at: state.llmTokenAt } : null,
@@ -541,11 +542,17 @@ function json(body, status = 200) {
   });
 }
 
+function escHtml(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
 function callbackPage(result) {
   const ok = !!(result && result.ok);
   const text = ok
     ? 'Вход выполнен.'
-    : `Вход не завершён: ${(result && result.detail) || 'неизвестная ошибка'}`;
+    : `Вход не завершён: ${escHtml((result && result.detail) || 'неизвестная ошибка')}`;
   const color = ok ? '#111' : '#d9534f';
   // This tab was opened by the host (not by a script), so window.close() will
   // not work here; just tell the user they can close it and return to DSH.
@@ -581,7 +588,7 @@ function startLogin() {
   state.loginUrl = authorize;
   let settled = false;
 
-  const server = createServer(async (req, res) => {
+  const handler = async (req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
     if (url.pathname !== '/auth/callback') {
       res.writeHead(404).end('Not found');
@@ -603,8 +610,8 @@ function startLogin() {
     }
     settled = true;
     clearTimeout(timer);
-    server.close();
-    globalThis[SERVER_KEY] = null;
+    clearTimeout(loginRetryTimer);
+    closeLoginServer();
     const finish = (result) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       res.end(callbackPage(result));
@@ -639,7 +646,7 @@ function startLogin() {
       });
       const body = await readJson(response);
       if (!response.ok || !body.access_token) {
-        throw new Error(`OAuth: ${response.status} ${body.error_description || body.error || JSON.stringify(body)}`);
+        throw new Error(`OAuth: ${response.status} ${body.error_description || body.error || 'error'}`);
       }
       state.oauthToken = body.access_token;
       // Persist for the next activation (plugin update / DSH restart).
@@ -670,13 +677,12 @@ function startLogin() {
       state.pending = false;
       finish({ ok: false, detail: error.message });
     }
-  });
+  };
 
   const timer = setTimeout(() => {
     if (settled) return;
     settled = true;
-    server.close();
-    globalThis[SERVER_KEY] = null;
+    closeLoginServer();
     state.pending = false;
     state.error = 'Время ожидания входа истекло';
   }, CALLBACK_TIMEOUT_MS);
@@ -685,7 +691,7 @@ function startLogin() {
   server.on('error', (error) => {
     if (error.code === 'EADDRINUSE' && !retried && !settled) {
       retried = true;
-      setTimeout(() => { if (!settled) server.listen(1455); }, 600);
+      loginRetryTimer = setTimeout(() => { if (!settled) server.listen(1455, '127.0.0.1'); }, 600);
       return;
     }
     globalThis[SERVER_KEY] = null;
@@ -695,16 +701,27 @@ function startLogin() {
       : `Локальный порт 1455 недоступен: ${error.message}`;
   });
 
-  // Listen on both loopback families: browsers may resolve `localhost` to ::1
-  // while the redirect_uri stays http://localhost:1455/auth/callback.
-  server.listen(1455);
+  // Bind loopback interfaces only (RFC 8252): 127.0.0.1 plus ::1 for browsers
+  // that resolve `localhost` to the IPv6 loopback.
+  server.listen(1455, '127.0.0.1');
   globalThis[SERVER_KEY] = server;
+  try {
+    const server6 = createServer(handler);
+    server6.on('error', () => {});
+    server6.listen(1455, '::1');
+    globalThis[SERVER6_KEY] = server6;
+  } catch {}
 
   return { started: true, url: authorize };
 }
 
 async function logout() {
-  void clearPersistedOauthToken();
+  signinEpoch += 1;
+  restoreDone = false;
+  closeLoginServer();
+  state.pending = false;
+  state.loginUrl = '';
+  await clearPersistedOauthToken();
   state.oauthToken = '';
   state.iamToken = '';
   state.iamExpiresAt = 0;
@@ -738,7 +755,7 @@ export function apply(ctx) {
     ctx.webServer.register({
       kind: 'exact',
       path: '/ai-studio/state',
-      auth: 'anonymous',
+      auth: 'required',
       resource: async () => {
         // Backstop for cold starts: also try to restore on every state poll.
         void restoreSignin();
@@ -752,7 +769,7 @@ export function apply(ctx) {
     ctx.webServer.register({
       kind: 'exact',
       path: '/ai-studio/login',
-      auth: 'anonymous',
+      auth: 'required',
       handler: (req, res) => {
         if (req.method !== 'POST') {
           res.writeHead(405, { 'content-type': 'application/json' }).end('{"error":"method"}');
@@ -768,14 +785,23 @@ export function apply(ctx) {
     ctx.webServer.register({
       kind: 'exact',
       path: '/ai-studio/folder',
-      auth: 'anonymous',
+      auth: 'required',
       handler: async (req, res) => {
         if (req.method !== 'POST') {
           res.writeHead(405, { 'content-type': 'application/json' }).end('{"error":"method"}');
           return;
         }
         let body = '';
-        for await (const chunk of req) body += chunk;
+        let overflow = false;
+        for await (const chunk of req) {
+          body += chunk;
+          if (body.length > 4096) { overflow = true; break; }
+        }
+        if (overflow) {
+          res.writeHead(413, { 'content-type': 'application/json' });
+          res.end('{"error":"body too large"}');
+          return;
+        }
         let folder = '';
         try { folder = String(JSON.parse(body || '{}').folderId || '').trim(); } catch {}
         if (!/^[\w-]{5,64}$/.test(folder)) {
@@ -792,7 +818,7 @@ export function apply(ctx) {
     ctx.webServer.register({
       kind: 'exact',
       path: '/ai-studio/logout',
-      auth: 'anonymous',
+      auth: 'required',
       handler: async (req, res) => {
         if (req.method !== 'POST') {
           res.writeHead(405, { 'content-type': 'application/json' }).end('{"error":"method"}');
@@ -821,9 +847,12 @@ export function apply(ctx) {
   const llmTimer = setInterval(() => { void refreshLlmToken(); }, 6 * 60 * 60 * 1000);
   ctx.effect(() => () => {
     clearTimeout(seed);
+    clearTimeout(loginRetryTimer);
     clearInterval(llmTimer);
     clearInterval(restoreTimer);
     for (const dispose of disposers) dispose();
     closeLoginServer();
+    state.pending = false;
+    state.loginUrl = '';
   });
 }
