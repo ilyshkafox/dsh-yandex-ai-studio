@@ -117,6 +117,18 @@ function openBrowser(url) {
   }
 }
 
+// Subscription models per the official documentation (aistudio.yandex.ru →
+// «Подписки» → «Модели», December 2026). The live listing endpoint
+// (GET /v1/models) answers 403 for subscription tokens, so the list is
+// maintained manually here. Slugs come from the «Модели базового инстанса»
+// gallery page; «Alice AI Flash» matches the gallery's «Alice AI LLM Flash».
+const SUBSCRIPTION_MODELS = [
+  { name: 'GLM 5.4', slug: 'glm-5.4' },
+  { name: 'DeepSeek V4.1 Flash', slug: 'deepseek-v4.1-flash' },
+  { name: 'Qwen3.6 35B', slug: 'qwen3.6-35b-a3b' },
+  { name: 'Alice AI Flash', slug: 'aliceai-llm-flash' },
+];
+
 const state = {
   oauthToken: '',
   iamToken: '',
@@ -435,6 +447,7 @@ function stateView() {
     folderId: folder,
     needsFolder: !!state.oauthToken && !folder,
     error: state.error || '',
+    models: SUBSCRIPTION_MODELS.map((m) => ({ name: m.name, uri: folder ? `gpt://${folder}/${m.slug}` : '' })),
   };
 }
 

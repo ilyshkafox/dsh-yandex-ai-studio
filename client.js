@@ -208,6 +208,14 @@ window.__ModuleLoader__.load({
         limits && limits.primary ? h(LimitRow, { title: windowLabel(limits.primary.windowSeconds), limit: limits.primary }) : null,
         limits && limits.secondary ? h(LimitRow, { title: windowLabel(limits.secondary.windowSeconds), limit: limits.secondary }) : null,
         !limits ? h('div', { style: { fontSize: 10, opacity: 0.6 } }, 'Загрузка лимитов…') : null,
+        view.models && view.models.length ? h('div', {
+          style: { fontSize: 10, opacity: 0.8, lineHeight: 1.5 },
+        },
+          'Модели по подписке: ',
+          ...view.models.map((m, i) => h('span', {
+            key: m.name, title: m.uri || undefined,
+          }, m.name + (i < view.models.length - 1 ? ' · ' : ''))),
+        ) : null,
         view.error ? h('div', { style: { fontSize: 10, color: '#d9534f', wordBreak: 'break-word' } }, view.error) : null,
       ]);
     }

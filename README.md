@@ -10,6 +10,10 @@ sidebar's bottom-left corner.
   as colored bars: green at 50% and above, yellow from 10% to 50%, red below 10%.
   When the quota is fully used up (0% left), the bar is filled with red entirely.
 - The reset time of each window (hover the ⓘ icon), rendered in your local time zone.
+- The subscription models (GLM 5.4, DeepSeek V4.1 Flash, Qwen3.6 35B, Alice AI Flash);
+  hovering a model name shows its `gpt://` URI. The list is maintained manually from
+  the official documentation: the live model-listing endpoint is not available for
+  subscription tokens.
 
 ## Usage
 
@@ -54,6 +58,10 @@ sidebar's bottom-left corner.
   зелёный — от 50%, жёлтый — от 10% до 50%, красный — ниже 10%. Когда лимит
   исчерпан (осталось 0%), полоса заполняется красным целиком.
 - Время сброса каждого окна (иконка ⓘ) в вашем часовом поясе.
+- Модели подписки (GLM 5.4, DeepSeek V4.1 Flash, Qwen3.6 35B, Alice AI Flash); при
+  наведении на название показывается его URI вида `gpt://`. Список ведётся вручную по
+  официальной документации: живой эндпоинт списка моделей недоступен для подписочных
+  токенов.
 
 ## Использование
 
