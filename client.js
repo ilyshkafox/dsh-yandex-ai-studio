@@ -155,7 +155,7 @@ window.__ModuleLoader__.load({
       }
 
       const name = (view.account && (view.account.name || view.account.login || view.account.email)) || 'Яндекс';
-      const sub = (view.account && (view.account.email || view.account.org || view.account.login)) || '';
+      const sub = (view.account && (view.account.org || view.account.email || view.account.login)) || '';
       const avatar = (view.account && view.account.avatar) || '';
       const initial = (name.trim().charAt(0) || '?').toUpperCase();
       const limits = view.limits;
