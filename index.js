@@ -124,7 +124,6 @@ function openBrowser(url) {
 const state = {
   oauthToken: '',
   refreshToken: '',
-  oauthExpiresAt: 0,
   iamToken: '',
   iamExpiresAt: 0,
   account: null,
@@ -265,6 +264,7 @@ async function postIamExchange(oauthToken) {
 // Returns true when a new access token was obtained.
 async function refreshOauthToken() {
   if (!state.refreshToken) return false;
+  const epoch = signinEpoch;
   const form = new URLSearchParams({
     grant_type: 'refresh_token',
     refresh_token: state.refreshToken,
@@ -281,9 +281,11 @@ async function refreshOauthToken() {
     });
     const body = await readJson(response);
     if (!response.ok || !body.access_token) return false;
+    // A logout may have completed while the refresh was in flight; do not
+    // resurrect the session or write tokens back to the credential store.
+    if (epoch !== signinEpoch) return false;
     state.oauthToken = body.access_token;
     if (body.refresh_token) state.refreshToken = body.refresh_token;
-    if (body.expires_in) state.oauthExpiresAt = Date.now() + body.expires_in * 1000;
     // The IAM token was derived from the old access token; drop the cached copy
     // so the next ensureIam re-exchanges with the fresh token.
     state.iamToken = '';
@@ -340,7 +342,10 @@ async function persistOauthToken(access, refresh) {
   if (!credentials || !access) return;
   try {
     await credentials.set(OAUTH_TOKEN_REF, access);
+    // Keep the refresh ref in sync: store the new one, or drop a stale ref from
+    // a previous session when the current sign-in did not return one.
     if (refresh) await credentials.set(OAUTH_REFRESH_REF, refresh);
+    else await credentials.unset(OAUTH_REFRESH_REF);
   } catch {}
 }
 
@@ -385,9 +390,10 @@ async function restoreSignin() {
   state.oauthToken = token;
   state.refreshToken = refresh;
   try {
-    state.account = (await fetchUserInfo(token))
+    const account = (await fetchUserInfo(token))
       || (await fetchAccount(token))
       || null;
+    if (epoch === signinEpoch) state.account = account;
   } catch {}
   void (async () => {
     try {
@@ -647,7 +653,6 @@ function startLogin() {
       }
       state.oauthToken = body.access_token;
       state.refreshToken = body.refresh_token || '';
-      if (body.expires_in) state.oauthExpiresAt = Date.now() + body.expires_in * 1000;
       loggedOut = false;
       // Persist for the next activation (plugin update / DSH restart).
       void persistOauthToken(body.access_token, body.refresh_token);
@@ -736,7 +741,6 @@ async function logout() {
   const removed = await clearPersistedOauthToken();
   state.oauthToken = '';
   state.refreshToken = '';
-  state.oauthExpiresAt = 0;
   state.iamToken = '';
   state.iamExpiresAt = 0;
   state.account = null;

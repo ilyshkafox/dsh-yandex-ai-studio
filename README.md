@@ -33,9 +33,10 @@ sidebar's bottom-left corner.
   and organization names, for display).
 - A short-lived IAM token is minted by exchanging the OAuth sign-in token through
   the Yandex IAM API — no external CLI is invoked. When Yandex issues an OAuth
-  refresh token, it is stored alongside the sign-in token and renews it
-  automatically before it expires. Folder and cloud ids may still be read from
-  the Yandex Cloud config file when present.
+  refresh token, it is stored alongside the sign-in token and used to renew the
+  sign-in automatically, so an expired access token no longer forces a new
+  sign-in. Folder and cloud ids may still be read from the Yandex Cloud config
+  file when present.
 - The only persisted setting is the folder id, stored in `yandex-ai-studio.json`
   inside the DSH profile directory.
 
@@ -97,9 +98,10 @@ token.
   Organization Manager (имена облака и организации — для отображения).
 - Короткоживущий IAM-токен выпускается обменом OAuth-токена входа через API IAM
   Яндекса — внешние CLI не вызываются. Если Яндекс выдаёт OAuth refresh-токен, он
-  хранится вместе с токеном входа и автоматически продлевает его перед истечением.
-  Identifier'ы каталога и облака могут также читаться из конфигурации Yandex Cloud,
-  если она присутствует.
+  хранится вместе с токеном входа и используется для автоматического продления —
+  протухший токен доступа больше не потребует повторного входа. Identifier'ы
+  каталога и облака могут также читаться из конфигурации Yandex Cloud, если она
+  присутствует.
 - Единственная сохраняемая настройка — identifier каталога; она хранится в файле
   `yandex-ai-studio.json` в каталоге профиля DSH.
 
