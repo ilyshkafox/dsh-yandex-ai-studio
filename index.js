@@ -651,6 +651,10 @@ function startLogin() {
       if (!response.ok || !body.access_token) {
         throw new Error(`OAuth: ${response.status} ${body.error_description || body.error || 'error'}`);
       }
+      // A new session supersedes any in-flight sign-in work (e.g. a token
+      // refresh started under the previous session); bump the epoch so those
+      // stale operations abort instead of overwriting the fresh tokens.
+      signinEpoch += 1;
       state.oauthToken = body.access_token;
       state.refreshToken = body.refresh_token || '';
       loggedOut = false;
