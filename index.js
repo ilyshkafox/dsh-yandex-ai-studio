@@ -489,6 +489,7 @@ async function enrichAccount() {
   try {
     const token = state.oauthToken;
     if (!token) return;
+    const epoch = signinEpoch;
     const headers = { Authorization: `Bearer ${token}` };
     const RM = 'https://resource-manager.api.cloud.yandex.net/resource-manager/v1';
     const OM = 'https://organization-manager.api.cloud.yandex.net/organization-manager/v1';
@@ -540,11 +541,21 @@ async function enrichAccount() {
       const list = await loadOrgs();
       if (list.length === 1) orgName = list[0].title || list[0].name || '';
     }
+    // The session may have been replaced (logout / re-login) while the folder ->
+    // cloud -> organization fetches were in flight; drop the stale result instead
+    // of writing it over the fresh session's account.
+    if (epoch !== signinEpoch || state.oauthToken !== token) return;
+    const email = (state.account && state.account.email) || '';
     state.account = {
       name: '', login: '', email: '', avatar: '',
       ...(state.account || {}),
-      org: orgName || cloudName || folder || '',
+      // Organization title first; the account email is the next fallback (once a
+      // profile is available), then the cloud name, then the folder id.
+      org: orgName || email || cloudName || folder || '',
     };
+    // Mark the current folder as enriched so the /state probe stops polling once
+    // it is resolved, and re-arms automatically if the folder changes.
+    state.account.enrichedFolder = folder;
   } catch {}
 }
 
@@ -849,13 +860,16 @@ export function apply(ctx) {
             refreshLlmToken().finally(() => { llmHealBusy = false; });
           }
         }
-        if (state.oauthToken && !state.account && Date.now() - accountProbeAt > USAGE_FRESH_MS) {
+        if (state.oauthToken
+          && (!state.account || state.account.enrichedFolder !== folderId())
+          && Date.now() - accountProbeAt > USAGE_FRESH_MS) {
           accountProbeAt = Date.now();
-          // The Yandex userinfo endpoints reject the cloud sign-in token, so
-          // probing them only yields null — and that null overwrites whatever
-          // enrichAccount resolved a moment earlier. Resolve the profile through
-          // the resource-manager chain (folder -> cloud -> organization) instead.
-          await enrichAccount();
+          // Resolve the account profile through the resource-manager chain
+          // (folder -> cloud -> organization). Fire-and-forget so a hung
+          // resource-manager call cannot stall the /state response; the
+          // enrichedFolder marker stops the polling once the current folder is
+          // resolved and re-arms it when the folder changes.
+          void enrichAccount();
         }
         if (state.oauthToken && !state.usageBusy && Date.now() - state.usageAt > USAGE_FRESH_MS) {
           await refreshUsage();
