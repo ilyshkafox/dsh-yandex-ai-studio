@@ -31,9 +31,11 @@ sidebar's bottom-left corner.
   hours. All tokens are sent only to Yandex endpoints: Yandex ID (account info),
   the AI Studio usage API, and Resource Manager / Organization Manager (cloud
   and organization names, for display).
-- If the Yandex Cloud CLI (`yc`) is installed and configured, it is used to mint a
-  short-lived IAM token; folder and cloud ids may also be read from the yc config
-  file. Otherwise the OAuth token is used directly.
+- A short-lived IAM token is minted by exchanging the OAuth sign-in token through
+  the Yandex IAM API — no external CLI is invoked. When Yandex issues an OAuth
+  refresh token, it is stored alongside the sign-in token and renews it
+  automatically before it expires. Folder and cloud ids may still be read from
+  the Yandex Cloud config file when present.
 - The only persisted setting is the folder id, stored in `yandex-ai-studio.json`
   inside the DSH profile directory.
 
@@ -44,10 +46,10 @@ picker. In DSH Settings → Models, declare a custom pi-ai provider route for
 `https://apps.ai.api.cloud.yandex.net/v1` (OpenAI Chat Completions) with the
 `OpenAI-Project: <folder-id>` header and the subscription models as
 `gpt://<folder-id>/<model>/latest` ids. Point the route's credential reference
-at `YANDEX_AI_STUDIO_API_KEY`: the plugin then mints a fresh IAM token (via the
-`yc` CLI when installed, otherwise by exchanging the panel sign-in token) and
-keeps that credential updated every six hours, so model calls never fail on an
-expired token.
+at `YANDEX_AI_STUDIO_API_KEY`: the plugin then mints a fresh IAM token (by
+exchanging the panel sign-in token through the Yandex IAM API) and keeps that
+credential updated every six hours, so model calls never fail on an expired
+token.
 
 ## Limitations
 
@@ -93,9 +95,11 @@ expired token.
   хранилище каждые шесть часов. Все токены отправляются только в эндпоинты
   Яндекса: Yandex ID (данные аккаунта), API лимитов AI Studio, Resource Manager /
   Organization Manager (имена облака и организации — для отображения).
-- Если установлен и настроен Yandex Cloud CLI (`yc`), он используется для выпуска
-  короткоживущего IAM-токена; identifier'ы каталога и облака также могут читаться
-  из его конфигурации. Иначе используется OAuth-токен напрямую.
+- Короткоживущий IAM-токен выпускается обменом OAuth-токена входа через API IAM
+  Яндекса — внешние CLI не вызываются. Если Яндекс выдаёт OAuth refresh-токен, он
+  хранится вместе с токеном входа и автоматически продлевает его перед истечением.
+  Identifier'ы каталога и облака могут также читаться из конфигурации Yandex Cloud,
+  если она присутствует.
 - Единственная сохраняемая настройка — identifier каталога; она хранится в файле
   `yandex-ai-studio.json` в каталоге профиля DSH.
 
@@ -106,10 +110,9 @@ expired token.
 `https://apps.ai.api.cloud.yandex.net/v1` (OpenAI Chat Completions) с заголовком
 `OpenAI-Project: <folder-id>` и моделями подписки в виде id
 `gpt://<folder-id>/<модель>/latest`. Укажите для маршрута учётную запись
-`YANDEX_AI_STUDIO_API_KEY` — тогда плагин будет выпускать свежий IAM-токен (через
-CLI `yc`, если он установлен, иначе обменом токеном входа из панели) и обновлять
-эту учётную запись каждые шесть часов, чтобы запросы к моделям не падали из-за
-истёкшего токена.
+`YANDEX_AI_STUDIO_API_KEY` — тогда плагин будет выпускать свежий IAM-токен (обменом
+токена входа из панели через API IAM Яндекса) и обновлять эту учётную запись
+каждые шесть часов, чтобы запросы к моделям не падали из-за истёкшего токена.
 
 ## Ограничения
 

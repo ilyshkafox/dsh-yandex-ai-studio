@@ -1,10 +1,10 @@
 /**
  * Yandex AI Studio: sign-in, account and subscription limits in the sidebar.
  *
- * Portable by design: no user-specific paths. The yc CLI (when present on PATH)
- * is used only to mint an IAM token and read the account; the folder id comes
- * from YC_FOLDER_ID, plugin settings stored in the profile directory, or a
- * value the user enters in the panel.
+ * Portable by design: no user-specific paths. IAM tokens and account data come
+ * exclusively from the Yandex OAuth API (no external CLI is invoked); the folder
+ * id comes from YC_FOLDER_ID, plugin settings stored in the profile directory,
+ * or a value the user enters in the panel.
  */
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
@@ -21,7 +21,6 @@ const IAM_URL = 'https://iam.api.cloud.yandex.net/iam/v1/tokens';
 const USAGE_URL = 'https://apps.ai.api.cloud.yandex.net/v1/api/codex/usage';
 const REDIRECT_URI = 'http://localhost:1455/auth/callback';
 const CALLBACK_TIMEOUT_MS = 10 * 60 * 1000;
-const IAM_TTL_MS = 11 * 60 * 60 * 1000;
 const USAGE_FRESH_MS = 15 * 1000;
 
 // "cloud" reuses the ycodex OAuth client and needs no secret; "passport" uses
@@ -124,6 +123,8 @@ function openBrowser(url) {
 
 const state = {
   oauthToken: '',
+  refreshToken: '',
+  oauthExpiresAt: 0,
   iamToken: '',
   iamExpiresAt: 0,
   account: null,
@@ -203,11 +204,6 @@ function folderId() {
   return match ? match[1] : '';
 }
 
-function subjectId() {
-  const match = ycConfig().match(/subject-id:\s*([\w-]+)/);
-  return match ? match[1] : '';
-}
-
 async function readJson(response) {
   const text = await response.text();
   try { return JSON.parse(text); } catch { return { raw: text }; }
@@ -251,118 +247,70 @@ function accountFromIdToken(idToken) {
   return { name, login: claims.preferred_username || '', email: claims.email || '', avatar: claims.picture || '' };
 }
 
-function ycCandidates() {
-  return [process.env.YC_BIN, 'yc'].filter(Boolean);
-}
+// --- Yandex OAuth / IAM ------------------------------------------------------
+// IAM tokens are obtained exclusively through the Yandex OAuth API by exchanging
+// the Passport OAuth token; no external CLI is invoked. The OAuth access token
+// itself is kept fresh with a refresh-token grant (see refreshOauthToken).
 
-// yc can hang (e.g. its own token refresh stalls after sleep); bound every
-// spawn so a hung child falls through to the OAuth exchange instead of
-// blocking ensureIam forever.
-const YC_TIMEOUT_MS = 20 * 1000;
-
-function spawnYc(bin, args, timeoutMs = YC_TIMEOUT_MS) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { windowsHide: true });
-    let out = '';
-    let err = '';
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      try { child.kill(); } catch {}
-      reject(new Error('yc timed out'));
-    }, timeoutMs);
-    child.stdout.on('data', (chunk) => { out += chunk; });
-    child.stderr.on('data', (chunk) => { err += chunk; });
-    child.on('error', (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(error);
-    });
-    child.on('close', (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({ code, out, err });
-    });
+async function postIamExchange(oauthToken) {
+  return fetch(IAM_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ yandexPassportOauthToken: oauthToken }),
   });
 }
 
-function runYcJson(args) {
-  const attempt = async (bin) => {
-    const { code, out, err } = await spawnYc(bin, args);
-    if (code !== 0) throw new Error(err.trim() || `yc exit ${code}`);
-    return JSON.parse(out);
-  };
-  return ycCandidates().reduce(
-    (previous, bin) => previous.catch(() => attempt(bin)),
-    Promise.reject(new Error('yc not found')),
-  );
-}
-
-async function fetchYcAccount() {
-  const subject = subjectId();
-  if (!subject) return null;
+// Silently exchange the stored refresh token for a fresh OAuth access token.
+// Yandex rotates the refresh token on every grant, so both are persisted.
+// Returns true when a new access token was obtained.
+async function refreshOauthToken() {
+  if (!state.refreshToken) return false;
+  const form = new URLSearchParams({
+    grant_type: 'refresh_token',
+    refresh_token: state.refreshToken,
+    client_id: clientId(),
+  });
+  if (oauthProvider() === 'passport' && process.env.YC_OAUTH_CLIENT_SECRET) {
+    form.set('client_secret', process.env.YC_OAUTH_CLIENT_SECRET);
+  }
   try {
-    const data = await runYcJson(['iam', 'user-account', 'get', subject, '--format', 'json']);
-    const saml = data.saml_user_account;
-    if (saml) {
-      const attributes = saml.attributes || {};
-      const value = (key) => {
-        const attribute = attributes[key];
-        const values = attribute && attribute.value;
-        return (values && values[0]) || '';
-      };
-      return {
-        name: value('name') || [value('firstName'), value('lastName')].filter(Boolean).join(' '),
-        email: value('email') || saml.name_id || '',
-        login: saml.name_id || '',
-        avatar: '',
-      };
-    }
-    const passport = data.yandex_passport_user_account;
-    if (passport) {
-      return { name: passport.login || '', email: passport.email || '', login: passport.login || '', avatar: '' };
-    }
-  } catch {}
-  return null;
-}
-
-function mintIamFromYc() {
-  const attempt = async (bin) => {
-    const { code, out, err } = await spawnYc(bin, ['iam', 'create-token']);
-    const token = out.trim();
-    if (code === 0 && token.startsWith('t1.')) return token;
-    throw new Error(err.trim() || `yc exit ${code}`);
-  };
-  return ycCandidates().reduce(
-    (previous, bin) => previous.catch(() => attempt(bin)),
-    Promise.reject(new Error('yc not found')),
-  );
+    const response = await fetch(tokenBase(), {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: form,
+    });
+    const body = await readJson(response);
+    if (!response.ok || !body.access_token) return false;
+    state.oauthToken = body.access_token;
+    if (body.refresh_token) state.refreshToken = body.refresh_token;
+    if (body.expires_in) state.oauthExpiresAt = Date.now() + body.expires_in * 1000;
+    // The IAM token was derived from the old access token; drop the cached copy
+    // so the next ensureIam re-exchanges with the fresh token.
+    state.iamToken = '';
+    state.iamExpiresAt = 0;
+    void persistOauthToken(state.oauthToken, state.refreshToken);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function ensureIam(force = false) {
   if (!force && state.iamToken && Date.now() < state.iamExpiresAt - 5 * 60 * 1000) return state.iamToken;
-  let ycError = '';
-  try {
-    const token = await mintIamFromYc();
-    state.iamToken = token;
-    state.iamExpiresAt = Date.now() + IAM_TTL_MS;
-    return token;
-  } catch (error) {
-    ycError = error.message;
+  if (!state.oauthToken) throw new Error('IAM: нет токена авторизации, войдите заново');
+  let response = await postIamExchange(state.oauthToken);
+  let body = await readJson(response);
+  // The OAuth access token is far shorter-lived than the IAM token it mints. If
+  // the exchange is rejected and we hold a refresh token, renew silently and
+  // retry once before giving up.
+  if ((!response.ok || !body.iamToken) && state.refreshToken) {
+    if (await refreshOauthToken()) {
+      response = await postIamExchange(state.oauthToken);
+      body = await readJson(response);
+    }
   }
-  if (!state.oauthToken) throw new Error(`IAM: ${ycError}`);
-  const response = await fetch(IAM_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ yandexPassportOauthToken: state.oauthToken }),
-  });
-  const body = await readJson(response);
   if (!response.ok || !body.iamToken) {
-    throw new Error(`IAM: ${response.status} ${body.error_description || body.error || body.message || 'error'}`
-      + (ycError ? ` (yc: ${ycError})` : ''));
+    throw new Error(`IAM: ${response.status} ${body.error_description || body.error || body.message || 'error'}`);
   }
   state.iamToken = body.iamToken;
   state.iamExpiresAt = Date.parse(body.expiresAt) || Date.now() + 60 * 60 * 1000;
@@ -374,22 +322,26 @@ async function ensureIam(force = false) {
 // adapter can serve the Yandex AI Studio OpenAI-compatible endpoint. That route
 // authenticates with a Bearer credential that must stay fresh — IAM tokens live
 // at most 12 hours. The plugin keeps the credential reference populated: mint a
-// token (yc CLI when available, OAuth exchange otherwise) and store it through
-// the credentials service. The name matches the pi-ai route's apiKeyEnv.
+// token via the Yandex OAuth exchange and store it through the credentials
+// service. The name matches the pi-ai route's apiKeyEnv.
 const LLM_TOKEN_REF = 'YANDEX_AI_STUDIO_API_KEY';
 // The OAuth sign-in token is persisted in the local credential store so that
 // plugin updates and DSH restarts do not log the user out. Logout clears it.
 const OAUTH_TOKEN_REF = 'YANDEX_AI_STUDIO_OAUTH_TOKEN';
+const OAUTH_REFRESH_REF = 'YANDEX_AI_STUDIO_REFRESH_TOKEN';
 let hostCtx = null;
 
 function credentialService() {
   return hostCtx && typeof hostCtx.get === 'function' ? hostCtx.get('credentials') : undefined;
 }
 
-async function persistOauthToken(token) {
+async function persistOauthToken(access, refresh) {
   const credentials = credentialService();
-  if (!credentials || !token) return;
-  try { await credentials.set(OAUTH_TOKEN_REF, token); } catch {}
+  if (!credentials || !access) return;
+  try {
+    await credentials.set(OAUTH_TOKEN_REF, access);
+    if (refresh) await credentials.set(OAUTH_REFRESH_REF, refresh);
+  } catch {}
 }
 
 async function clearPersistedOauthToken() {
@@ -397,6 +349,7 @@ async function clearPersistedOauthToken() {
   if (!credentials) return true;
   try {
     await credentials.unset(OAUTH_TOKEN_REF);
+    await credentials.unset(OAUTH_REFRESH_REF);
     return true;
   } catch {
     return false;
@@ -421,13 +374,18 @@ async function restoreSignin() {
   } catch {
     return; // transient failure: let the retry loop try again
   }
+  let refresh = '';
+  try {
+    const resolvedRefresh = await credentials.resolve(OAUTH_REFRESH_REF);
+    refresh = resolvedRefresh && resolvedRefresh.value ? resolvedRefresh.value : '';
+  } catch {}
   if (epoch !== signinEpoch) return; // logged out while resolving
   restoreDone = true;
   if (!token) return;
   state.oauthToken = token;
+  state.refreshToken = refresh;
   try {
-    state.account = (await fetchYcAccount())
-      || (await fetchUserInfo(token))
+    state.account = (await fetchUserInfo(token))
       || (await fetchAccount(token))
       || null;
   } catch {}
@@ -688,12 +646,13 @@ function startLogin() {
         throw new Error(`OAuth: ${response.status} ${body.error_description || body.error || 'error'}`);
       }
       state.oauthToken = body.access_token;
+      state.refreshToken = body.refresh_token || '';
+      if (body.expires_in) state.oauthExpiresAt = Date.now() + body.expires_in * 1000;
       loggedOut = false;
       // Persist for the next activation (plugin update / DSH restart).
-      void persistOauthToken(body.access_token);
+      void persistOauthToken(body.access_token, body.refresh_token);
       state.iamToken = '';
-      state.account = (await fetchYcAccount())
-        || (await fetchUserInfo(state.oauthToken))
+      state.account = (await fetchUserInfo(state.oauthToken))
         || (await fetchAccount(state.oauthToken))
         || accountFromIdToken(body.id_token);
       state.pending = false;
@@ -776,6 +735,8 @@ async function logout() {
   state.loginUrl = '';
   const removed = await clearPersistedOauthToken();
   state.oauthToken = '';
+  state.refreshToken = '';
+  state.oauthExpiresAt = 0;
   state.iamToken = '';
   state.iamExpiresAt = 0;
   state.account = null;
@@ -827,7 +788,9 @@ export function apply(ctx) {
         }
         if (state.oauthToken && !state.account && Date.now() - accountProbeAt > USAGE_FRESH_MS) {
           accountProbeAt = Date.now();
-          state.account = await fetchYcAccount();
+          state.account = (await fetchUserInfo(state.oauthToken))
+            || (await fetchAccount(state.oauthToken))
+            || null;
         }
         if (state.oauthToken && !state.usageBusy && Date.now() - state.usageAt > USAGE_FRESH_MS) {
           await refreshUsage();
