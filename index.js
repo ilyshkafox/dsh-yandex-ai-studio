@@ -262,8 +262,8 @@ async function postIamExchange(oauthToken) {
   });
 }
 
-async function ensureIam(force = false) {
-  if (!force && state.iamToken && Date.now() < state.iamExpiresAt - 5 * 60 * 1000) return state.iamToken;
+async function ensureIam() {
+  if (state.iamToken && Date.now() < state.iamExpiresAt - 5 * 60 * 1000) return state.iamToken;
   if (!state.oauthToken) throw new Error('IAM: нет токена авторизации, войдите заново');
   const epoch = signinEpoch;
   const response = await postIamExchange(state.oauthToken);
@@ -376,9 +376,17 @@ async function refreshLlmToken() {
   // The AI Studio endpoint (apps.ai.api.cloud.yandex.net) accepts the OAuth
   // sign-in token directly as a Bearer — the very token the limits API uses.
   // Publish it to the model-route credential; no IAM exchange is involved.
-  if (!state.oauthToken) return;
+  const token = state.oauthToken;
+  if (!token) return;
   try {
-    await credentials.set(LLM_TOKEN_REF, state.oauthToken);
+    await credentials.set(LLM_TOKEN_REF, token);
+    // A logout may have completed while this write was in flight. If the active
+    // session changed (or cleared), drop what we just published instead of
+    // leaving a usable token behind a logged-out state.
+    if (state.oauthToken !== token) {
+      try { await credentialService()?.unset(LLM_TOKEN_REF); } catch {}
+      return;
+    }
     state.llmTokenAt = Date.now();
     state.llmTokenError = '';
   } catch (error) {
@@ -711,6 +719,8 @@ async function logout() {
   state.account = null;
   state.usage = null;
   state.usageAt = 0;
+  state.llmTokenAt = 0;
+  state.llmTokenError = '';
   state.error = removed
     ? ''
     : 'Не удалось удалить сохранённый токен из хранилища; перезапустите DSH и выйдите снова';
