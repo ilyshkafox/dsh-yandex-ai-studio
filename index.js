@@ -399,7 +399,10 @@ async function restoreSignin() {
     const account = (await fetchUserInfo(token))
       || (await fetchAccount(token))
       || null;
-    if (epoch === signinEpoch) state.account = account;
+    // Only overwrite when the fetch actually returned a profile. A null here
+    // (the userinfo endpoints reject the cloud sign-in token) must not wipe out
+    // the organization that enrichAccount resolves through the cloud chain.
+    if (epoch === signinEpoch && account) state.account = account;
   } catch {}
   void (async () => {
     try {
@@ -831,9 +834,11 @@ export function apply(ctx) {
         }
         if (state.oauthToken && !state.account && Date.now() - accountProbeAt > USAGE_FRESH_MS) {
           accountProbeAt = Date.now();
-          state.account = (await fetchUserInfo(state.oauthToken))
-            || (await fetchAccount(state.oauthToken))
-            || null;
+          // The Yandex userinfo endpoints reject the cloud sign-in token, so
+          // probing them only yields null — and that null overwrites whatever
+          // enrichAccount resolved a moment earlier. Resolve the profile through
+          // the resource-manager chain (folder -> cloud -> organization) instead.
+          await enrichAccount();
         }
         if (state.oauthToken && !state.usageBusy && Date.now() - state.usageAt > USAGE_FRESH_MS) {
           await refreshUsage();
