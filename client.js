@@ -122,6 +122,7 @@ window.__ModuleLoader__.load({
           });
           setFolderDraft('');
           await load();
+          setPicking(false);
         } catch {}
       };
 
@@ -134,6 +135,7 @@ window.__ModuleLoader__.load({
             body: JSON.stringify({ folderId: id }),
           });
           await load();
+          setPicking(false);
         } catch {}
       };
 
@@ -181,54 +183,62 @@ window.__ModuleLoader__.load({
       const initial = (name.trim().charAt(0) || '?').toUpperCase();
       const limits = view.limits;
       const folders = view.folders || [];
-      const showFolderPicker = view.needsFolder || picking;
       const currentFolder = folders.find((f) => f.id === view.folderId);
       const currentFolderName = currentFolder ? (currentFolder.name || currentFolder.id) : (view.folderId || '');
 
-      // Folder control: when no folder is set, or the user asked to change it,
-      // show a picker — a dropdown of folder names, or a manual id field as a
-      // fallback when the list is unavailable. Otherwise show the current folder
-      // with a button to change it.
-      const folderDropdown = folders.length >= 1
-        ? h('div', { style: { display: 'flex', width: '100%' } },
-            h('select', {
+      // Icon-only button — the narrow panel has no room for text labels. The svg
+      // children are stroked with currentColor, like the logout icon.
+      const iconButton = (onClick, title, ...children) => h('button', {
+        type: 'button', onClick, title, 'aria-label': title,
+        style: {
+          flex: '0 0 auto', border: 0, background: 'transparent', color: 'inherit',
+          opacity: 0.7, cursor: 'pointer', padding: 2, display: 'inline-flex', alignItems: 'center',
+        },
+      }, h('svg', {
+        width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+      }, ...children));
+
+      const columnStyle = { display: 'flex', flexDirection: 'column', gap: 4, width: '100%' };
+
+      // Folder picker: a dropdown of folder names plus a manual id field, so the
+      // list never blocks typing an id by hand. Choosing from the dropdown applies
+      // right away; the ✓ button applies a typed id; ✕ cancels and keeps the
+      // current folder (shown only when a folder is already set).
+      const folderPicker = h('div', { style: columnStyle },
+        folders.length >= 1
+          ? h('select', {
               defaultValue: view.folderId || '',
-              onChange: (event) => {
-                const id = event.target.value;
-                if (!id) return;
-                setPicking(false);
-                pickFolder(id);
-              },
-              onBlur: () => setPicking(false),
+              onChange: (event) => { if (event.target.value) pickFolder(event.target.value); },
               style: {
-                flex: 1, minWidth: 0, height: 24, padding: '0 6px', boxSizing: 'border-box',
+                width: '100%', height: 24, padding: '0 6px', boxSizing: 'border-box',
                 border: '1px solid color-mix(in srgb, currentColor 22%, transparent)', borderRadius: 6,
                 background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11, cursor: 'pointer',
               },
             },
               h('option', { value: '', disabled: true }, 'Выберите папку…'),
-              ...folders.map((f) => h('option', { key: f.id, value: f.id }, f.name || f.id))))
-        : null;
+              ...folders.map((f) => h('option', { key: f.id, value: f.id }, f.name || f.id)))
+          : null,
+        h('div', { style: { display: 'flex', gap: 4, width: '100%', alignItems: 'center' } },
+          h('input', {
+            value: folderDraft,
+            onChange: (event) => setFolderDraft(event.target.value),
+            onKeyDown: (event) => { if (event.key === 'Enter') saveFolder(); },
+            placeholder: 'folder-id',
+            style: {
+              flex: 1, minWidth: 0, height: 24, padding: '0 6px', boxSizing: 'border-box',
+              border: '1px solid color-mix(in srgb, currentColor 22%, transparent)', borderRadius: 6,
+              background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11,
+            },
+          }),
+          iconButton(saveFolder, 'Применить', h('polyline', { points: '20 6 9 17 4 12' })),
+          view.folderId
+            ? iconButton(() => { setPicking(false); setFolderDraft(''); }, 'Отмена',
+                h('line', { x1: 18, y1: 6, x2: 6, y2: 18 }),
+                h('line', { x1: 6, y1: 6, x2: 18, y2: 18 }))
+            : null));
 
-      const folderManual = h('div', { style: { display: 'flex', gap: 4, width: '100%' } },
-        h('input', {
-          value: folderDraft,
-          onChange: (event) => setFolderDraft(event.target.value),
-          placeholder: 'folder-id',
-          style: {
-            flex: 1, minWidth: 0, height: 24, padding: '0 6px', boxSizing: 'border-box',
-            border: '1px solid color-mix(in srgb, currentColor 22%, transparent)', borderRadius: 6,
-            background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11,
-          },
-        }),
-        h('button', {
-          type: 'button', onClick: saveFolder,
-          style: {
-            height: 24, padding: '0 8px', border: '1px solid color-mix(in srgb, currentColor 22%, transparent)',
-            borderRadius: 6, background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11, cursor: 'pointer',
-          },
-        }, 'OK'));
-
+      // Current-folder row; the pencil opens (or closes) the picker.
       const folderRow = h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, width: '100%', fontSize: 11 } },
         h('span', {
           title: view.folderId,
@@ -237,17 +247,12 @@ window.__ModuleLoader__.load({
             textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           },
         }, `Папка: ${currentFolderName}`),
-        h('button', {
-          type: 'button', onClick: () => setPicking(true),
-          style: {
-            flex: '0 0 auto', height: 20, padding: '0 8px',
-            border: '1px solid color-mix(in srgb, currentColor 22%, transparent)',
-            borderRadius: 6, background: 'transparent', color: 'inherit',
-            font: 'inherit', fontSize: 10, cursor: 'pointer',
-          },
-        }, 'Изменить'));
+        iconButton(() => setPicking((p) => !p), 'Изменить папку',
+          h('path', { d: 'M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z' })));
 
-      const folderControl = showFolderPicker ? (folderDropdown || folderManual) : folderRow;
+      const folderControl = view.needsFolder
+        ? folderPicker
+        : (picking ? h('div', { style: columnStyle }, folderRow, folderPicker) : folderRow);
 
       // The limits endpoint rejected the stored sign-in token (401); only a
       // fresh sign-in can replace it. Offer a re-login button; the plugin never
