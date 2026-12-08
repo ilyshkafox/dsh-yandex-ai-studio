@@ -41,16 +41,16 @@ sidebar's bottom-left corner.
 - The only persisted setting is the folder id, stored in `yandex-ai-studio.json`
   inside the DSH profile directory.
 
-## DSH model routes (optional)
+## DSH model routes (automatic)
 
-The plugin can also feed your AI Studio subscription models into the DSH model
-picker. In DSH Settings → Models, declare a custom pi-ai provider route for
-`https://apps.ai.api.cloud.yandex.net/v1` (OpenAI Chat Completions) with the
-`OpenAI-Project: <folder-id>` header and the subscription models as
-`gpt://<folder-id>/<model>/latest` ids. Point the route's credential reference
-at `YANDEX_AI_STUDIO_API_KEY`: the plugin then keeps that credential set to the
-current OAuth sign-in token (which the endpoint accepts directly), refreshing it
-whenever you sign in, so model calls are authenticated automatically.
+The plugin registers its own pi-ai provider route (`yandex-ai-studio`) for
+`https://apps.ai.api.cloud.yandex.net/v1` (OpenAI Chat Completions), so your AI
+Studio subscription models appear in the DSH model picker with no manual setup.
+The route uses the `OpenAI-Project: <folder-id>` header (folder id from the panel
+or `YC_FOLDER_ID`), and the plugin keeps the credential `YANDEX_AI_STUDIO_API_KEY`
+set to your current OAuth sign-in token (the endpoint accepts it directly). It is
+re-registered when the folder id changes or when you sign in. If you added this
+route by hand earlier, you can remove the duplicate.
 
 ## Limitations
 
@@ -107,16 +107,16 @@ whenever you sign in, so model calls are authenticated automatically.
 - Единственная сохраняемая настройка — identifier каталога; она хранится в файле
   `yandex-ai-studio.json` в каталоге профиля DSH.
 
-## Маршруты моделей DSH (опционально)
+## Маршруты моделей DSH (автоматически)
 
-Плагин умеет подключать модели вашей подписки AI Studio к выбору моделей в DSH.
-В настройках DSH (Models) создайте свой маршрут pi-ai для
-`https://apps.ai.api.cloud.yandex.net/v1` (OpenAI Chat Completions) с заголовком
-`OpenAI-Project: <folder-id>` и моделями подписки в виде id
-`gpt://<folder-id>/<модель>/latest`. Укажите для маршрута учётную запись
-`YANDEX_AI_STUDIO_API_KEY` — тогда плагин будет держать в этой учётной записи
-текущий OAuth-токен входа (эндпоинт принимает его напрямую) и обновлять её при
-входе, чтобы запросы к моделям авторизовывались автоматически.
+Плагин сам регистрирует свой маршрут pi-ai (`yandex-ai-studio`) для
+`https://apps.ai.api.cloud.yandex.net/v1` (OpenAI Chat Completions) — модели
+подписки AI Studio появляются в выборе моделей DSH без ручной настройки. Маршрут
+использует заголовок `OpenAI-Project: <folder-id>` (identifier каталога из панели
+или `YC_FOLDER_ID`), а плагин держит учётную запись `YANDEX_AI_STUDIO_API_KEY` в
+актуальном OAuth-токене входа (эндпоинт принимает его напрямую). Маршрут
+перерегистрируется при смене identifier каталога или входе. Если ранее добавляли
+этот маршрут вручную — дубликат можно удалить.
 
 ## Ограничения
 

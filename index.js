@@ -136,6 +136,8 @@ const state = {
   loginUrl: '',
   llmTokenAt: 0,
   llmTokenError: '',
+  modelProviderAt: 0,
+  modelProviderError: '',
 };
 
 const SERVER_KEY = Symbol.for('dsh.yandex-ai-studio.loginServer');
@@ -301,6 +303,77 @@ let hostCtx = null;
 
 function credentialService() {
   return hostCtx && typeof hostCtx.get === 'function' ? hostCtx.get('credentials') : undefined;
+}
+
+function configEditorService() {
+  return hostCtx && typeof hostCtx.get === 'function' ? hostCtx.get('configEditor') : undefined;
+}
+
+// --- Auto-registered DSH model provider -------------------------------------
+// The plugin registers its own pi-ai provider route so the Yandex AI Studio
+// models appear in the DSH model picker without any manual configuration. The
+// route is written into @deepseek-ai/dsh-llm-pi-ai's `providers` config through
+// the configEditor service; pi-ai re-reads its config per request, so the route
+// takes effect without a restart. The catalogue below is a fixed set of models
+// (the folder id is injected per user); the sign-in token is supplied through
+// LLM_TOKEN_REF, which refreshLlmToken keeps current.
+const PI_AI_PACKAGE = '@deepseek-ai/dsh-llm-pi-ai';
+const MODEL_PROVIDER_KEY = 'yandex-ai-studio';
+const MODEL_PROVIDER_BASE_URL = 'https://apps.ai.api.cloud.yandex.net/v1';
+const MODEL_CATALOG = [
+  { suffix: 'glm-5.4', name: 'GLM 5.4', contextWindow: 262144, maxTokens: 32000, input: ['text', 'image'] },
+  { suffix: 'deepseek-v4.1-flash/latest', name: 'DeepSeek V4.1 Flash', contextWindow: 512000, input: ['text', 'image'], reasoningEfforts: { off: null, low: 'low', medium: 'medium', high: 'high' } },
+  { suffix: 'qwen3.6-35b-a3b/latest', name: 'Qwen3.6 35B', contextWindow: 262144, maxTokens: 32768 },
+  { suffix: 'aliceai-llm-flash/latest', name: 'Alice AI Flash', contextWindow: 65536, maxTokens: 32768 },
+];
+
+function buildModelProvider(folder) {
+  return {
+    displayName: 'Yandex AI Studio',
+    apiKeyEnv: LLM_TOKEN_REF,
+    api: 'openai-completions',
+    baseURL: MODEL_PROVIDER_BASE_URL,
+    headers: { 'OpenAI-Project': folder },
+    models: MODEL_CATALOG.map((m) => {
+      const model = { id: `gpt://${folder}/${m.suffix}`, name: m.name };
+      if (m.contextWindow) model.contextWindow = m.contextWindow;
+      if (m.maxTokens) model.maxTokens = m.maxTokens;
+      if (m.input) model.input = m.input;
+      if (m.reasoningEfforts) model.reasoningEfforts = m.reasoningEfforts;
+      return model;
+    }),
+  };
+}
+
+let providerSyncBusy = false;
+// Idempotently registers / refreshes the Yandex model provider in the pi-ai
+// config. Safe to call repeatedly; a no-op while configEditor or pi-ai is
+// unavailable or the folder id is still unknown. Existing providers of other
+// routes are preserved — only this plugin's own key is written.
+async function syncModelProvider() {
+  const configEditor = configEditorService();
+  if (!configEditor || typeof configEditor.edit !== 'function') return;
+  const folder = folderId();
+  if (!folder) return;
+  if (providerSyncBusy) return;
+  providerSyncBusy = true;
+  try {
+    const entries = typeof configEditor.entries === 'function' ? configEditor.entries() : [];
+    const entry = (entries || []).find((e) => e && (e.name === PI_AI_PACKAGE || e.patchId === 'llm-pi-ai'));
+    if (!entry) return; // pi-ai is not mounted in this profile
+    const provider = buildModelProvider(folder);
+    await configEditor.edit(entry, (current) => {
+      const cur = current && typeof current === 'object' ? current : {};
+      const prev = cur.providers && typeof cur.providers === 'object' ? cur.providers : {};
+      return { ...cur, providers: { ...prev, [MODEL_PROVIDER_KEY]: provider } };
+    });
+    state.modelProviderAt = Date.now();
+    state.modelProviderError = '';
+  } catch (error) {
+    state.modelProviderError = error && error.message ? error.message : String(error);
+  } finally {
+    providerSyncBusy = false;
+  }
 }
 
 async function persistOauthToken(token) {
@@ -634,6 +707,8 @@ function startLogin() {
       finish({ ok: true });
       // Keep the DSH model route credential fresh after a new login.
       void refreshLlmToken();
+      // Make sure the model provider route exists (folder id may have just been set).
+      void syncModelProvider();
       // Limits are slow; fetch them in the background so the panel switches to
       // the account immediately.
       const epoch = signinEpoch;
@@ -774,6 +849,12 @@ export function apply(ctx) {
         if (state.oauthToken && !state.usageBusy && Date.now() - state.usageAt > USAGE_FRESH_MS) {
           await refreshUsage();
         }
+        // Backstop: register / refresh the model provider while the first attempt
+        // has not succeeded yet (configEditor or pi-ai may mount late, or an
+        // earlier attempt failed). Retries only while unsynced or on error.
+        if (folderId() && !providerSyncBusy && (state.modelProviderError || !state.modelProviderAt)) {
+          void syncModelProvider();
+        }
         return json(stateView());
       },
     }),
@@ -822,6 +903,8 @@ export function apply(ctx) {
         }
         state.folderId = folder;
         saveSettings();
+        // The provider header and model ids embed the folder id; re-sync it.
+        void syncModelProvider();
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
         res.end(JSON.stringify(stateView()));
       },
@@ -851,9 +934,10 @@ export function apply(ctx) {
     void restoreSignin();
   }, 2000);
 
-  // Seed the DSH model route credential shortly after activation, then re-publish
-  // the current sign-in token on the same interval so it stays in sync.
-  const seed = setTimeout(() => { void refreshLlmToken(); }, 3000);
+  // Seed the DSH model route credential and register the model provider shortly
+  // after activation. The /state backstop retries the provider until configEditor
+  // and pi-ai are available (they may mount later on a cold start).
+  const seed = setTimeout(() => { void refreshLlmToken(); void syncModelProvider(); }, 3000);
   seed.unref?.();
   const llmTimer = setInterval(() => { void refreshLlmToken(); }, LLM_TOKEN_TTL_MS);
   ctx.effect(() => () => {
