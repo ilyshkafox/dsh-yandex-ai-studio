@@ -123,7 +123,7 @@ function openBrowser(url) {
 
 const state = {
   oauthToken: '',
-  refreshToken: '',
+  needsReauth: false,
   iamToken: '',
   iamExpiresAt: 0,
   account: null,
@@ -248,8 +248,9 @@ function accountFromIdToken(idToken) {
 
 // --- Yandex OAuth / IAM ------------------------------------------------------
 // IAM tokens are obtained exclusively through the Yandex OAuth API by exchanging
-// the Passport OAuth token; no external CLI is invoked. The OAuth access token
-// itself is kept fresh with a refresh-token grant (see refreshOauthToken).
+// the Passport OAuth token; no external CLI is invoked. The plugin re-exchanges
+// the IAM token automatically while the sign-in (access) token stays valid; when
+// that token expires only a fresh sign-in can replace it (state.needsReauth).
 
 async function postIamExchange(oauthToken) {
   return fetch(IAM_URL, {
@@ -259,61 +260,19 @@ async function postIamExchange(oauthToken) {
   });
 }
 
-// Silently exchange the stored refresh token for a fresh OAuth access token.
-// Yandex rotates the refresh token on every grant, so both are persisted.
-// Returns true when a new access token was obtained.
-async function refreshOauthToken() {
-  if (!state.refreshToken) return false;
-  const epoch = signinEpoch;
-  const form = new URLSearchParams({
-    grant_type: 'refresh_token',
-    refresh_token: state.refreshToken,
-    client_id: clientId(),
-  });
-  if (oauthProvider() === 'passport' && process.env.YC_OAUTH_CLIENT_SECRET) {
-    form.set('client_secret', process.env.YC_OAUTH_CLIENT_SECRET);
-  }
-  try {
-    const response = await fetch(tokenBase(), {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: form,
-    });
-    const body = await readJson(response);
-    if (!response.ok || !body.access_token) return false;
-    // A logout may have completed while the refresh was in flight; do not
-    // resurrect the session or write tokens back to the credential store.
-    if (epoch !== signinEpoch) return false;
-    state.oauthToken = body.access_token;
-    if (body.refresh_token) state.refreshToken = body.refresh_token;
-    // The IAM token was derived from the old access token; drop the cached copy
-    // so the next ensureIam re-exchanges with the fresh token.
-    state.iamToken = '';
-    state.iamExpiresAt = 0;
-    void persistOauthToken(state.oauthToken, state.refreshToken);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function ensureIam(force = false) {
   if (!force && state.iamToken && Date.now() < state.iamExpiresAt - 5 * 60 * 1000) return state.iamToken;
   if (!state.oauthToken) throw new Error('IAM: нет токена авторизации, войдите заново');
-  let response = await postIamExchange(state.oauthToken);
-  let body = await readJson(response);
-  // The OAuth access token is far shorter-lived than the IAM token it mints. If
-  // the exchange is rejected and we hold a refresh token, renew silently and
-  // retry once before giving up.
-  if ((!response.ok || !body.iamToken) && state.refreshToken) {
-    if (await refreshOauthToken()) {
-      response = await postIamExchange(state.oauthToken);
-      body = await readJson(response);
-    }
-  }
+  const response = await postIamExchange(state.oauthToken);
+  const body = await readJson(response);
   if (!response.ok || !body.iamToken) {
+    // 401 means the stored sign-in (access) token is no longer valid. Only a
+    // fresh sign-in can replace it, so flag the panel to show the re-login
+    // button; the plugin will not attempt to re-authenticate on its own.
+    if (response.status === 401) state.needsReauth = true;
     throw new Error(`IAM: ${response.status} ${body.error_description || body.error || body.message || 'error'}`);
   }
+  state.needsReauth = false;
   state.iamToken = body.iamToken;
   state.iamExpiresAt = Date.parse(body.expiresAt) || Date.now() + 60 * 60 * 1000;
   return state.iamToken;
@@ -330,23 +289,16 @@ const LLM_TOKEN_REF = 'YANDEX_AI_STUDIO_API_KEY';
 // The OAuth sign-in token is persisted in the local credential store so that
 // plugin updates and DSH restarts do not log the user out. Logout clears it.
 const OAUTH_TOKEN_REF = 'YANDEX_AI_STUDIO_OAUTH_TOKEN';
-const OAUTH_REFRESH_REF = 'YANDEX_AI_STUDIO_REFRESH_TOKEN';
 let hostCtx = null;
 
 function credentialService() {
   return hostCtx && typeof hostCtx.get === 'function' ? hostCtx.get('credentials') : undefined;
 }
 
-async function persistOauthToken(access, refresh) {
+async function persistOauthToken(token) {
   const credentials = credentialService();
-  if (!credentials || !access) return;
-  try {
-    await credentials.set(OAUTH_TOKEN_REF, access);
-    // Keep the refresh ref in sync: store the new one, or drop a stale ref from
-    // a previous session when the current sign-in did not return one.
-    if (refresh) await credentials.set(OAUTH_REFRESH_REF, refresh);
-    else await credentials.unset(OAUTH_REFRESH_REF);
-  } catch {}
+  if (!credentials || !token) return;
+  try { await credentials.set(OAUTH_TOKEN_REF, token); } catch {}
 }
 
 async function clearPersistedOauthToken() {
@@ -354,7 +306,6 @@ async function clearPersistedOauthToken() {
   if (!credentials) return true;
   try {
     await credentials.unset(OAUTH_TOKEN_REF);
-    await credentials.unset(OAUTH_REFRESH_REF);
     return true;
   } catch {
     return false;
@@ -379,16 +330,10 @@ async function restoreSignin() {
   } catch {
     return; // transient failure: let the retry loop try again
   }
-  let refresh = '';
-  try {
-    const resolvedRefresh = await credentials.resolve(OAUTH_REFRESH_REF);
-    refresh = resolvedRefresh && resolvedRefresh.value ? resolvedRefresh.value : '';
-  } catch {}
   if (epoch !== signinEpoch) return; // logged out while resolving
   restoreDone = true;
   if (!token) return;
   state.oauthToken = token;
-  state.refreshToken = refresh;
   try {
     const account = (await fetchUserInfo(token))
       || (await fetchAccount(token))
@@ -521,6 +466,7 @@ function stateView() {
   const folder = folderId();
   return {
     loggedIn: !!state.oauthToken,
+    needsReauth: !!state.oauthToken && state.needsReauth,
     pending: state.pending,
     loginUrl: state.pending ? state.loginUrl : '',
     account: state.account,
@@ -651,15 +597,14 @@ function startLogin() {
       if (!response.ok || !body.access_token) {
         throw new Error(`OAuth: ${response.status} ${body.error_description || body.error || 'error'}`);
       }
-      // A new session supersedes any in-flight sign-in work (e.g. a token
-      // refresh started under the previous session); bump the epoch so those
+      // A new session supersedes any in-flight sign-in work; bump the epoch so
       // stale operations abort instead of overwriting the fresh tokens.
       signinEpoch += 1;
       state.oauthToken = body.access_token;
-      state.refreshToken = body.refresh_token || '';
+      state.needsReauth = false;
       loggedOut = false;
       // Persist for the next activation (plugin update / DSH restart).
-      void persistOauthToken(body.access_token, body.refresh_token);
+      void persistOauthToken(body.access_token);
       state.iamToken = '';
       state.account = (await fetchUserInfo(state.oauthToken))
         || (await fetchAccount(state.oauthToken))
@@ -744,7 +689,7 @@ async function logout() {
   state.loginUrl = '';
   const removed = await clearPersistedOauthToken();
   state.oauthToken = '';
-  state.refreshToken = '';
+  state.needsReauth = false;
   state.iamToken = '';
   state.iamExpiresAt = 0;
   state.account = null;

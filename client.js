@@ -55,6 +55,7 @@ window.__ModuleLoader__.load({
       const [folderDraft, setFolderDraft] = React.useState('');
       const poll = React.useRef(null);
       const sawPending = React.useRef(false);
+      const wasLoggedIn = React.useRef(false);
 
       // Stop the login poll when the panel unmounts.
       React.useEffect(() => () => {
@@ -81,6 +82,7 @@ window.__ModuleLoader__.load({
       const startPolling = () => {
         setBusy(true);
         sawPending.current = false;
+        wasLoggedIn.current = !!(view && view.loggedIn);
         if (poll.current) clearInterval(poll.current);
         const started = Date.now();
         poll.current = setInterval(async () => {
@@ -89,14 +91,15 @@ window.__ModuleLoader__.load({
         }, 2000);
       };
 
-      // Stop the fast poll when the login attempt is over: either we are logged
-      // in, or the server saw the pending session appear and then finish it
-      // (success or failure). Checking `!view.pending` alone would clear the
-      // poll instantly on click, before the new tab has registered the session.
+      // Stop the fast poll when the login attempt is over. From a signed-out
+      // state a successful login flips `loggedIn`; from the needsReauth state we
+      // were already "logged in", so there we rely on the pending session
+      // appearing and then resolving. Checking `!view.pending` alone would clear
+      // the poll instantly on click, before the new tab has registered the session.
       React.useEffect(() => {
         if (!busy || !view) return;
         if (view.pending) sawPending.current = true;
-        if (view.loggedIn || (sawPending.current && !view.pending)) {
+        if ((!wasLoggedIn.current && view.loggedIn) || (sawPending.current && !view.pending)) {
           if (poll.current) clearInterval(poll.current);
           setBusy(false);
         }
@@ -164,6 +167,20 @@ window.__ModuleLoader__.load({
       const avatar = (view.account && view.account.avatar) || '';
       const initial = (name.trim().charAt(0) || '?').toUpperCase();
       const limits = view.limits;
+
+      // The stored sign-in token can no longer mint IAM tokens and only a fresh
+      // sign-in can replace it. Offer a re-login button; the plugin never
+      // re-authenticates on its own.
+      if (view.needsReauth) {
+        return shell([
+          h('div', { style: { fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, name),
+          h('div', { style: { fontSize: 10, color: '#d29922', wordBreak: 'break-word' } },
+            'Срок действия входа истёк. Нажмите «Обновить», чтобы войти заново.'),
+          h('button', { type: 'button', style: buttonStyle, onClick: openLogin },
+            busy ? 'Ожидание входа…' : 'Обновить'),
+          view.error ? h('div', { style: { fontSize: 10, color: '#d9534f', wordBreak: 'break-word' } }, view.error) : null,
+        ]);
+      }
 
       return shell([
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', boxSizing: 'border-box' } },

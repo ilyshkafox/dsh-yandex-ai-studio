@@ -32,11 +32,11 @@ sidebar's bottom-left corner.
   the AI Studio usage API, and Resource Manager / Organization Manager (cloud
   and organization names, for display).
 - A short-lived IAM token is minted by exchanging the OAuth sign-in token through
-  the Yandex IAM API — no external CLI is invoked. When Yandex issues an OAuth
-  refresh token, it is stored alongside the sign-in token and used to renew the
-  sign-in automatically, so an expired access token no longer forces a new
-  sign-in. Folder and cloud ids may still be read from the Yandex Cloud config
-  file when present.
+  the Yandex IAM API — no external CLI is invoked. The plugin re-mints the IAM
+  token automatically while the sign-in token stays valid. When the sign-in token
+  itself expires, only a fresh sign-in can replace it: the panel then shows a
+  «Refresh» button, and the plugin never re-authenticates on its own. Folder and
+  cloud ids may still be read from the Yandex Cloud config file when present.
 - The only persisted setting is the folder id, stored in `yandex-ai-studio.json`
   inside the DSH profile directory.
 
@@ -97,11 +97,11 @@ token.
   Яндекса: Yandex ID (данные аккаунта), API лимитов AI Studio, Resource Manager /
   Organization Manager (имена облака и организации — для отображения).
 - Короткоживущий IAM-токен выпускается обменом OAuth-токена входа через API IAM
-  Яндекса — внешние CLI не вызываются. Если Яндекс выдаёт OAuth refresh-токен, он
-  хранится вместе с токеном входа и используется для автоматического продления —
-  протухший токен доступа больше не потребует повторного входа. Identifier'ы
-  каталога и облака могут также читаться из конфигурации Yandex Cloud, если она
-  присутствует.
+  Яндекса — внешние CLI не вызываются. Пока токен входа действителен, плагин
+  автоматически перевыпускает IAM-токен. Когда истекает срок самого токена входа,
+  заменить его можно только новым входом: в панели появляется кнопка «Обновить»,
+  сам плагин авторизоваться заново не пытается. Identifier'ы каталога и облака
+  могут также читаться из конфигурации Yandex Cloud, если она присутствует.
 - Единственная сохраняемая настройка — identifier каталога; она хранится в файле
   `yandex-ai-studio.json` в каталоге профиля DSH.
 
