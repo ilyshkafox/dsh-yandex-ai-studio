@@ -626,7 +626,7 @@ function stateView() {
     limits: limitsView(),
     folderId: folder,
     needsFolder: !!state.oauthToken && !folder,
-    folders: state.oauthToken && !folder
+    folders: state.oauthToken
       ? (foldersCache.list || []).map((f) => ({ id: f.id, name: f.name || f.id }))
       : [],
     error: state.error || '',
@@ -906,17 +906,17 @@ export function apply(ctx) {
             refreshLlmToken().finally(() => { llmHealBusy = false; });
           }
         }
-        // No folder set yet? Discover it over REST so the user does not have to
-        // paste an id. With exactly one folder there is nothing to choose, so
-        // select it; with several, stateView.folders feeds the panel's picker.
+        // Keep the folder list current over REST so the panel can show the
+        // current folder name and offer a picker to change it. When no folder is
+        // set yet, auto-select if there is exactly one (nothing to choose).
         // Capture the session before awaiting: a logout/re-login while the
         // request is in flight, or an explicit folder choice made meanwhile,
         // must not be overwritten by the auto-select.
-        if (state.oauthToken && !folderId()) {
+        if (state.oauthToken) {
           const epoch = signinEpoch;
           const token = state.oauthToken;
           const folders = await loadFolders();
-          if (epoch === signinEpoch && state.oauthToken === token && !folderId()
+          if (!folderId() && epoch === signinEpoch && state.oauthToken === token
             && folders.length === 1 && folders[0] && folders[0].id) {
             state.folderId = folders[0].id;
             saveSettings();

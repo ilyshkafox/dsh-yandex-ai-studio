@@ -53,6 +53,7 @@ window.__ModuleLoader__.load({
       const [view, setView] = React.useState(null);
       const [busy, setBusy] = React.useState(false);
       const [folderDraft, setFolderDraft] = React.useState('');
+      const [picking, setPicking] = React.useState(false);
       const poll = React.useRef(null);
       const sawPending = React.useRef(false);
       const wasLoggedIn = React.useRef(false);
@@ -179,6 +180,74 @@ window.__ModuleLoader__.load({
       const avatar = (view.account && view.account.avatar) || '';
       const initial = (name.trim().charAt(0) || '?').toUpperCase();
       const limits = view.limits;
+      const folders = view.folders || [];
+      const showFolderPicker = view.needsFolder || picking;
+      const currentFolder = folders.find((f) => f.id === view.folderId);
+      const currentFolderName = currentFolder ? (currentFolder.name || currentFolder.id) : (view.folderId || '');
+
+      // Folder control: when no folder is set, or the user asked to change it,
+      // show a picker — a dropdown of folder names, or a manual id field as a
+      // fallback when the list is unavailable. Otherwise show the current folder
+      // with a button to change it.
+      const folderDropdown = folders.length >= 1
+        ? h('div', { style: { display: 'flex', width: '100%' } },
+            h('select', {
+              defaultValue: view.folderId || '',
+              onChange: (event) => {
+                const id = event.target.value;
+                if (!id) return;
+                setPicking(false);
+                pickFolder(id);
+              },
+              onBlur: () => setPicking(false),
+              style: {
+                flex: 1, minWidth: 0, height: 24, padding: '0 6px', boxSizing: 'border-box',
+                border: '1px solid color-mix(in srgb, currentColor 22%, transparent)', borderRadius: 6,
+                background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11, cursor: 'pointer',
+              },
+            },
+              h('option', { value: '', disabled: true }, 'Выберите папку…'),
+              ...folders.map((f) => h('option', { key: f.id, value: f.id }, f.name || f.id))))
+        : null;
+
+      const folderManual = h('div', { style: { display: 'flex', gap: 4, width: '100%' } },
+        h('input', {
+          value: folderDraft,
+          onChange: (event) => setFolderDraft(event.target.value),
+          placeholder: 'folder-id',
+          style: {
+            flex: 1, minWidth: 0, height: 24, padding: '0 6px', boxSizing: 'border-box',
+            border: '1px solid color-mix(in srgb, currentColor 22%, transparent)', borderRadius: 6,
+            background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11,
+          },
+        }),
+        h('button', {
+          type: 'button', onClick: saveFolder,
+          style: {
+            height: 24, padding: '0 8px', border: '1px solid color-mix(in srgb, currentColor 22%, transparent)',
+            borderRadius: 6, background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11, cursor: 'pointer',
+          },
+        }, 'OK'));
+
+      const folderRow = h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, width: '100%', fontSize: 11 } },
+        h('span', {
+          title: view.folderId,
+          style: {
+            flex: 1, minWidth: 0, opacity: 0.75, overflow: 'hidden',
+            textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          },
+        }, `Папка: ${currentFolderName}`),
+        h('button', {
+          type: 'button', onClick: () => setPicking(true),
+          style: {
+            flex: '0 0 auto', height: 20, padding: '0 8px',
+            border: '1px solid color-mix(in srgb, currentColor 22%, transparent)',
+            borderRadius: 6, background: 'transparent', color: 'inherit',
+            font: 'inherit', fontSize: 10, cursor: 'pointer',
+          },
+        }, 'Изменить'));
+
+      const folderControl = showFolderPicker ? (folderDropdown || folderManual) : folderRow;
 
       // The limits endpoint rejected the stored sign-in token (401); only a
       // fresh sign-in can replace it. Offer a re-login button; the plugin never
@@ -221,37 +290,7 @@ window.__ModuleLoader__.load({
           h('path', { d: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4' }),
           h('polyline', { points: '16 17 21 12 16 7' }),
           h('line', { x1: 21, y1: 12, x2: 9, y2: 12 })))),
-        view.needsFolder && view.folders && view.folders.length > 1
-          ? h('div', { style: { display: 'flex', width: '100%' } },
-              h('select', {
-                defaultValue: '',
-                onChange: (event) => { if (event.target.value) pickFolder(event.target.value); },
-                style: {
-                  flex: 1, minWidth: 0, height: 24, padding: '0 6px', boxSizing: 'border-box',
-                  border: '1px solid color-mix(in srgb, currentColor 22%, transparent)', borderRadius: 6,
-                  background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11, cursor: 'pointer',
-                },
-              },
-                h('option', { value: '', disabled: true }, 'Выберите папку…'),
-                ...view.folders.map((f) => h('option', { key: f.id, value: f.id }, f.name || f.id))))
-          : view.needsFolder ? h('div', { style: { display: 'flex', gap: 4, width: '100%' } },
-              h('input', {
-                value: folderDraft,
-                onChange: (event) => setFolderDraft(event.target.value),
-                placeholder: 'folder-id',
-                style: {
-                  flex: 1, minWidth: 0, height: 24, padding: '0 6px', boxSizing: 'border-box',
-                  border: '1px solid color-mix(in srgb, currentColor 22%, transparent)', borderRadius: 6,
-                  background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11,
-                },
-              }),
-              h('button', {
-                type: 'button', onClick: saveFolder,
-                style: {
-                  height: 24, padding: '0 8px', border: '1px solid color-mix(in srgb, currentColor 22%, transparent)',
-                  borderRadius: 6, background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11, cursor: 'pointer',
-                },
-              }, 'OK')) : null,
+        folderControl,
         limits && limits.primary ? h(LimitRow, { title: windowLabel(limits.primary.windowSeconds), limit: limits.primary }) : null,
         limits && limits.secondary ? h(LimitRow, { title: windowLabel(limits.secondary.windowSeconds), limit: limits.secondary }) : null,
         !limits ? h('div', { style: { fontSize: 10, opacity: 0.6 } }, 'Загрузка лимитов…') : null,
