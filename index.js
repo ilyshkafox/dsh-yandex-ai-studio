@@ -137,6 +137,7 @@ const state = {
   llmTokenAt: 0,
   llmTokenError: '',
   modelProviderAt: 0,
+  modelProviderFolder: '',
   modelProviderError: '',
 };
 
@@ -346,6 +347,10 @@ function buildModelProvider(folder) {
 }
 
 let providerSyncBusy = false;
+// Backoff for retrying a failed provider sync (mirrors the LLM token heal): a
+// persistent edit error must not re-run a full reconcile on every state poll.
+const PROVIDER_HEAL_BACKOFF_MS = 60 * 1000;
+let providerRetryAt = 0;
 // Idempotently registers / refreshes the Yandex model provider in the pi-ai
 // config. Safe to call repeatedly; a no-op while configEditor or pi-ai is
 // unavailable or the folder id is still unknown. Existing providers of other
@@ -357,9 +362,12 @@ async function syncModelProvider() {
   if (!folder) return;
   if (providerSyncBusy) return;
   providerSyncBusy = true;
+  providerRetryAt = Date.now();
   try {
     const entries = typeof configEditor.entries === 'function' ? configEditor.entries() : [];
-    const entry = (entries || []).find((e) => e && (e.name === PI_AI_PACKAGE || e.patchId === 'llm-pi-ai'));
+    // configEditor.entries() returns cordis Entry instances; the package name
+    // and patch id live under entry.options, not on the entry itself.
+    const entry = (entries || []).find((e) => e && (e.options?.name === PI_AI_PACKAGE || e.options?.id === 'llm-pi-ai'));
     if (!entry) return; // pi-ai is not mounted in this profile
     const provider = buildModelProvider(folder);
     await configEditor.edit(entry, (current) => {
@@ -368,6 +376,7 @@ async function syncModelProvider() {
       return { ...cur, providers: { ...prev, [MODEL_PROVIDER_KEY]: provider } };
     });
     state.modelProviderAt = Date.now();
+    state.modelProviderFolder = folder;
     state.modelProviderError = '';
   } catch (error) {
     state.modelProviderError = error && error.message ? error.message : String(error);
@@ -849,11 +858,19 @@ export function apply(ctx) {
         if (state.oauthToken && !state.usageBusy && Date.now() - state.usageAt > USAGE_FRESH_MS) {
           await refreshUsage();
         }
-        // Backstop: register / refresh the model provider while the first attempt
-        // has not succeeded yet (configEditor or pi-ai may mount late, or an
-        // earlier attempt failed). Retries only while unsynced or on error.
-        if (folderId() && !providerSyncBusy && (state.modelProviderError || !state.modelProviderAt)) {
-          void syncModelProvider();
+        // Backstop: (re-)register the model provider when it is not current —
+        // first attempt, folder-id changed since the last sync, or a previous
+        // attempt failed. A failed sync is retried only after the backoff, so a
+        // persistent error does not spin while the panel polls.
+        const providerFolder = folderId();
+        if (providerFolder && !providerSyncBusy) {
+          const providerNeedsSync = state.modelProviderFolder !== providerFolder;
+          const providerErrored = !!state.modelProviderError;
+          const providerBackoffDone = Date.now() - providerRetryAt >= PROVIDER_HEAL_BACKOFF_MS;
+          if ((providerNeedsSync && !providerErrored)
+            || (providerBackoffDone && (providerNeedsSync || providerErrored))) {
+            void syncModelProvider();
+          }
         }
         return json(stateView());
       },
