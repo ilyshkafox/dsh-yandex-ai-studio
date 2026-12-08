@@ -144,6 +144,13 @@ let loginRetryTimer = null;
 let loginTimer = null;
 let loggedOut = false;
 let accountProbeAt = 0;
+// Self-heal of the LLM credential: the 6h interval timer does not fire while
+// the machine sleeps, so state polls also refresh when the token is stale or
+// failed, with a 10-minute backoff between attempts.
+const LLM_TOKEN_TTL_MS = 6 * 60 * 60 * 1000;
+const LLM_HEAL_BACKOFF_MS = 10 * 60 * 1000;
+let llmHealAt = 0;
+let llmHealBusy = false;
 
 function closeLoginServer() {
   for (const key of [SERVER_KEY, SERVER6_KEY]) {
@@ -248,22 +255,46 @@ function ycCandidates() {
   return [process.env.YC_BIN, 'yc'].filter(Boolean);
 }
 
-function runYcJson(args) {
-  const attempt = (bin) => new Promise((resolve, reject) => {
+// yc can hang (e.g. its own token refresh stalls after sleep); bound every
+// spawn so a hung child falls through to the OAuth exchange instead of
+// blocking ensureIam forever.
+const YC_TIMEOUT_MS = 20 * 1000;
+
+function spawnYc(bin, args, timeoutMs = YC_TIMEOUT_MS) {
+  return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { windowsHide: true });
     let out = '';
     let err = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { child.kill(); } catch {}
+      reject(new Error('yc timed out'));
+    }, timeoutMs);
     child.stdout.on('data', (chunk) => { out += chunk; });
     child.stderr.on('data', (chunk) => { err += chunk; });
-    child.on('error', reject);
+    child.on('error', (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    });
     child.on('close', (code) => {
-      if (code !== 0) {
-        reject(new Error(err.trim() || `yc exit ${code}`));
-        return;
-      }
-      try { resolve(JSON.parse(out)); } catch (error) { reject(error); }
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code, out, err });
     });
   });
+}
+
+function runYcJson(args) {
+  const attempt = async (bin) => {
+    const { code, out, err } = await spawnYc(bin, args);
+    if (code !== 0) throw new Error(err.trim() || `yc exit ${code}`);
+    return JSON.parse(out);
+  };
   return ycCandidates().reduce(
     (previous, bin) => previous.catch(() => attempt(bin)),
     Promise.reject(new Error('yc not found')),
@@ -299,19 +330,12 @@ async function fetchYcAccount() {
 }
 
 function mintIamFromYc() {
-  const attempt = (bin) => new Promise((resolve, reject) => {
-    const child = spawn(bin, ['iam', 'create-token'], { windowsHide: true });
-    let out = '';
-    let err = '';
-    child.stdout.on('data', (chunk) => { out += chunk; });
-    child.stderr.on('data', (chunk) => { err += chunk; });
-    child.on('error', reject);
-    child.on('close', (code) => {
-      const token = out.trim();
-      if (code === 0 && token.startsWith('t1.')) resolve(token);
-      else reject(new Error(err.trim() || `yc exit ${code}`));
-    });
-  });
+  const attempt = async (bin) => {
+    const { code, out, err } = await spawnYc(bin, ['iam', 'create-token']);
+    const token = out.trim();
+    if (code === 0 && token.startsWith('t1.')) return token;
+    throw new Error(err.trim() || `yc exit ${code}`);
+  };
   return ycCandidates().reduce(
     (previous, bin) => previous.catch(() => attempt(bin)),
     Promise.reject(new Error('yc not found')),
@@ -791,6 +815,16 @@ export function apply(ctx) {
       resource: async () => {
         // Backstop for cold starts: also try to restore on every state poll.
         void restoreSignin();
+        if (state.oauthToken && !llmHealBusy && Date.now() - llmHealAt > LLM_HEAL_BACKOFF_MS) {
+          const stale = state.llmTokenError
+            || !state.llmTokenAt
+            || Date.now() - state.llmTokenAt > LLM_TOKEN_TTL_MS;
+          if (stale) {
+            llmHealAt = Date.now();
+            llmHealBusy = true;
+            refreshLlmToken().finally(() => { llmHealBusy = false; });
+          }
+        }
         if (state.oauthToken && !state.account && Date.now() - accountProbeAt > USAGE_FRESH_MS) {
           accountProbeAt = Date.now();
           state.account = await fetchYcAccount();
@@ -879,7 +913,7 @@ export function apply(ctx) {
   // fresh: IAM tokens live at most 12 hours, refresh every 6.
   const seed = setTimeout(() => { void refreshLlmToken(); }, 3000);
   seed.unref?.();
-  const llmTimer = setInterval(() => { void refreshLlmToken(); }, 6 * 60 * 60 * 1000);
+  const llmTimer = setInterval(() => { void refreshLlmToken(); }, LLM_TOKEN_TTL_MS);
   ctx.effect(() => () => {
     clearTimeout(seed);
     clearTimeout(loginTimer);
