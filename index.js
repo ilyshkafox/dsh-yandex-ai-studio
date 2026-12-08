@@ -486,30 +486,44 @@ async function enrichAccount() {
   try {
     const token = state.oauthToken;
     if (!token) return;
-    const cloudsResponse = await fetch('https://resource-manager.api.cloud.yandex.net/resource-manager/v1/clouds', {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!cloudsResponse.ok) return;
-    const clouds = await readJson(cloudsResponse);
-    const list = (clouds && clouds.clouds) || [];
-    const wantedMatch = ycConfig().match(/cloud-id:\s*([\w-]+)/);
-    const wanted = process.env.YC_CLOUD_ID || (wantedMatch ? wantedMatch[1] : '');
-    const cloud = list.find((item) => item.id === wanted) || list[0];
+    const headers = { Authorization: `Bearer ${token}` };
+    const RM = 'https://resource-manager.api.cloud.yandex.net/resource-manager/v1';
+    const OM = 'https://organization-manager.api.cloud.yandex.net/organization-manager/v1';
+    const getJson = async (url) => {
+      try {
+        const response = await fetch(url, { headers });
+        return response.ok ? await readJson(response) : null;
+      } catch {
+        return null;
+      }
+    };
+    // Resolve the organization for the folder actually in use: folder -> cloud ->
+    // organization. The folder id is known (state.folderId). Walking this chain
+    // (instead of grabbing the first cloud in the account) is what surfaces the
+    // right organization name; if any link is missing we fall back to the folder
+    // id so the panel still shows something meaningful.
     let orgName = '';
-    if (cloud && cloud.organizationId) {
-      const orgsResponse = await fetch('https://organization-manager.api.cloud.yandex.net/organization-manager/v1/organizations', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (orgsResponse.ok) {
-        const orgs = await readJson(orgsResponse);
-        const org = ((orgs && orgs.organizations) || []).find((item) => item.id === cloud.organizationId);
+    let cloudName = '';
+    const folder = state.folderId;
+    let cloudId = '';
+    if (folder) {
+      const folderBody = await getJson(`${RM}/folders/${folder}`);
+      cloudId = (folderBody && folderBody.cloudId) || '';
+    }
+    if (cloudId) {
+      const cloudBody = await getJson(`${RM}/clouds/${cloudId}`);
+      cloudName = (cloudBody && cloudBody.name) || '';
+      const organizationId = cloudBody && cloudBody.organizationId;
+      if (organizationId) {
+        const orgsBody = await getJson(`${OM}/organizations`);
+        const org = ((orgsBody && orgsBody.organizations) || []).find((item) => item.id === organizationId);
         orgName = (org && org.name) || '';
       }
     }
     state.account = {
       name: '', login: '', email: '', avatar: '',
       ...(state.account || {}),
-      org: orgName || (cloud && cloud.name) || '',
+      org: orgName || cloudName || folder || '',
     };
   } catch {}
 }
