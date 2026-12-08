@@ -445,7 +445,7 @@ async function refreshLlmToken() {
 }
 
 async function fetchUserInfo(oauthToken) {
-  for (const url of ['https://auth.cloud.yandex.ru/userinfo', 'https://login.yandex.ru/info?format=json']) {
+  for (const url of ['https://auth.cloud.yandex.ru/oauth/userinfo', 'https://login.yandex.ru/info?format=json']) {
     try {
       const response = await fetch(url, { headers: { Authorization: `Bearer ${oauthToken}` } });
       if (!response.ok) continue;
@@ -639,9 +639,10 @@ function startLogin() {
     response_type: 'code',
     client_id: clientId(),
     redirect_uri: REDIRECT_URI,
+    // profile + email: the OIDC userinfo endpoint then returns name/email.
     scope: oauthProvider() === 'passport'
       ? (process.env.YC_OAUTH_SCOPE || 'login:email login:info')
-      : 'openid',
+      : 'openid profile email',
     state: oauthState,
     code_challenge: challenge,
     code_challenge_method: 'S256',

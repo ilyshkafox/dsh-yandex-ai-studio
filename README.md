@@ -28,8 +28,8 @@ sidebar's bottom-left corner.
   (readable only by your OS user) so that signing in survives plugin updates
   and DSH restarts; logging out removes it. The same token is what the model
   route uses; the plugin keeps a copy for it in the store and refreshes it on
-  sign-in. All tokens are sent only to Yandex endpoints: Yandex ID (account
-  info), the AI Studio usage API and models endpoint, and Resource Manager /
+  sign-in. All tokens are sent only to Yandex endpoints: the Cloud OAuth
+  userinfo endpoint (account name and email), the AI Studio usage API and models endpoint, and Resource Manager /
   Organization Manager (cloud and organization names, for display).
 - The AI Studio models endpoint, the usage API, and the org lookup all accept
   the OAuth sign-in token directly as a Bearer, so no token exchange is
@@ -93,7 +93,7 @@ route by hand earlier, you can remove the duplicate.
   плагина и перезапуски DSH; выход из аккаунта его удаляет. Тот же токен
   используется и маршрутом моделей; плагин держит его копию в этом хранилище и
   обновляет при входе. Все токены отправляются только в эндпоинты
-  Яндекса: Yandex ID (данные аккаунта), API лимитов и эндпоинт моделей AI Studio,
+  Яндекса: userinfo Cloud OAuth (имя и почта аккаунта), API лимитов и эндпоинт моделей AI Studio,
   Resource Manager / Organization Manager (имена облака и организации — для отображения).
 - Эндпоинт моделей, API лимитов и поиск организации принимают OAuth-токен
   входа напрямую как Bearer, поэтому обмен токенов не требуется. Когда истекает
