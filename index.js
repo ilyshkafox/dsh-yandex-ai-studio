@@ -263,8 +263,13 @@ async function postIamExchange(oauthToken) {
 async function ensureIam(force = false) {
   if (!force && state.iamToken && Date.now() < state.iamExpiresAt - 5 * 60 * 1000) return state.iamToken;
   if (!state.oauthToken) throw new Error('IAM: нет токена авторизации, войдите заново');
+  const epoch = signinEpoch;
   const response = await postIamExchange(state.oauthToken);
   const body = await readJson(response);
+  // The session may have been replaced (logout / re-login) while the exchange was
+  // in flight; drop the stale result instead of writing it over the fresh
+  // session's state (e.g. a dead-token 401 re-showing the button after re-login).
+  if (epoch !== signinEpoch) throw new Error('IAM: сессия обновлена, повторите попытку');
   if (!response.ok || !body.iamToken) {
     // 401 means the stored sign-in (access) token is no longer valid. Only a
     // fresh sign-in can replace it, so flag the panel to show the re-login
@@ -298,6 +303,9 @@ function credentialService() {
 async function persistOauthToken(token) {
   const credentials = credentialService();
   if (!credentials || !token) return;
+  // Only persist while this token is still the active session's; a logout that
+  // completed before this fire-and-forget write ran must not be resurrected.
+  if (state.oauthToken !== token) return;
   try { await credentials.set(OAUTH_TOKEN_REF, token); } catch {}
 }
 
@@ -322,6 +330,9 @@ async function restoreSignin() {
   if (loggedOut || restoreDone || state.oauthToken) return;
   const credentials = credentialService();
   if (!credentials) return;
+  // Best-effort cleanup: an earlier version persisted an OAuth refresh token that
+  // Yandex never issues for this client. The ref is dead now; drop it if present.
+  try { await credentials.unset('YANDEX_AI_STUDIO_REFRESH_TOKEN'); } catch {}
   const epoch = signinEpoch;
   let token = '';
   try {

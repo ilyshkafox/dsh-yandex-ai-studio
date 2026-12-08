@@ -35,7 +35,7 @@ sidebar's bottom-left corner.
   the Yandex IAM API — no external CLI is invoked. The plugin re-mints the IAM
   token automatically while the sign-in token stays valid. When the sign-in token
   itself expires, only a fresh sign-in can replace it: the panel then shows a
-  «Refresh» button, and the plugin never re-authenticates on its own. Folder and
+  «Обновить» (Refresh) button, and the plugin never re-authenticates on its own. Folder and
   cloud ids may still be read from the Yandex Cloud config file when present.
 - The only persisted setting is the folder id, stored in `yandex-ai-studio.json`
   inside the DSH profile directory.
