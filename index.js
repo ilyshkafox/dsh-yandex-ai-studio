@@ -532,18 +532,14 @@ async function enrichAccount() {
       const organizationId = cloudBody && cloudBody.organizationId;
       if (organizationId) {
         const org = (await loadOrgs()).find((item) => item.id === organizationId);
-        orgName = (org && org.name) || '';
+        // Organization.title is the display name; .name is an internal slug.
+        orgName = (org && (org.title || org.name)) || '';
       }
     }
     if (!orgName) {
       const list = await loadOrgs();
-      if (list.length === 1) orgName = list[0].name || '';
+      if (list.length === 1) orgName = list[0].title || list[0].name || '';
     }
-    // TEMPORARY DIAGNOSTIC — remove after pinning down the org field: expose the
-    // raw resource-manager / organization-manager payloads so the resolved org can
-    // be checked against the real API shape (does the folder carry cloudId? does
-    // the cloud carry organizationId? which org field holds the display name?).
-    state.accountDebug = { folder, cloudId, cloudName, orgName, folderBody, cloudBody, orgs: orgsList };
     state.account = {
       name: '', login: '', email: '', avatar: '',
       ...(state.account || {}),
@@ -576,7 +572,6 @@ function stateView() {
     pending: state.pending,
     loginUrl: state.pending ? state.loginUrl : '',
     account: state.account,
-    accountDebug: state.accountDebug || null,
     limits: limitsView(),
     folderId: folder,
     needsFolder: !!state.oauthToken && !folder,
