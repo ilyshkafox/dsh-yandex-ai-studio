@@ -124,6 +124,18 @@ window.__ModuleLoader__.load({
         } catch {}
       };
 
+      const pickFolder = async (id) => {
+        if (!id) return;
+        try {
+          await fetch('/ai-studio/folder', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ folderId: id }),
+          });
+          await load();
+        } catch {}
+      };
+
       const buttonStyle = {
         display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
         width: '100%', height: 32, padding: '0 10px', boxSizing: 'border-box',
@@ -209,24 +221,37 @@ window.__ModuleLoader__.load({
           h('path', { d: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4' }),
           h('polyline', { points: '16 17 21 12 16 7' }),
           h('line', { x1: 21, y1: 12, x2: 9, y2: 12 })))),
-        view.needsFolder ? h('div', { style: { display: 'flex', gap: 4, width: '100%' } },
-          h('input', {
-            value: folderDraft,
-            onChange: (event) => setFolderDraft(event.target.value),
-            placeholder: 'folder-id',
-            style: {
-              flex: 1, minWidth: 0, height: 24, padding: '0 6px', boxSizing: 'border-box',
-              border: '1px solid color-mix(in srgb, currentColor 22%, transparent)', borderRadius: 6,
-              background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11,
-            },
-          }),
-          h('button', {
-            type: 'button', onClick: saveFolder,
-            style: {
-              height: 24, padding: '0 8px', border: '1px solid color-mix(in srgb, currentColor 22%, transparent)',
-              borderRadius: 6, background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11, cursor: 'pointer',
-            },
-          }, 'OK')) : null,
+        view.needsFolder && view.folders && view.folders.length > 1
+          ? h('div', { style: { display: 'flex', width: '100%' } },
+              h('select', {
+                defaultValue: '',
+                onChange: (event) => { if (event.target.value) pickFolder(event.target.value); },
+                style: {
+                  flex: 1, minWidth: 0, height: 24, padding: '0 6px', boxSizing: 'border-box',
+                  border: '1px solid color-mix(in srgb, currentColor 22%, transparent)', borderRadius: 6,
+                  background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11, cursor: 'pointer',
+                },
+              },
+                h('option', { value: '', disabled: true }, 'Выберите папку…'),
+                ...view.folders.map((f) => h('option', { key: f.id, value: f.id }, f.name || f.id))))
+          : view.needsFolder ? h('div', { style: { display: 'flex', gap: 4, width: '100%' } },
+              h('input', {
+                value: folderDraft,
+                onChange: (event) => setFolderDraft(event.target.value),
+                placeholder: 'folder-id',
+                style: {
+                  flex: 1, minWidth: 0, height: 24, padding: '0 6px', boxSizing: 'border-box',
+                  border: '1px solid color-mix(in srgb, currentColor 22%, transparent)', borderRadius: 6,
+                  background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11,
+                },
+              }),
+              h('button', {
+                type: 'button', onClick: saveFolder,
+                style: {
+                  height: 24, padding: '0 8px', border: '1px solid color-mix(in srgb, currentColor 22%, transparent)',
+                  borderRadius: 6, background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11, cursor: 'pointer',
+                },
+              }, 'OK')) : null,
         limits && limits.primary ? h(LimitRow, { title: windowLabel(limits.primary.windowSeconds), limit: limits.primary }) : null,
         limits && limits.secondary ? h(LimitRow, { title: windowLabel(limits.secondary.windowSeconds), limit: limits.secondary }) : null,
         !limits ? h('div', { style: { fontSize: 10, opacity: 0.6 } }, 'Загрузка лимитов…') : null,

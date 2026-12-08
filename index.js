@@ -203,6 +203,28 @@ function folderId() {
   return match ? match[1] : '';
 }
 
+let foldersCache = { list: null, at: 0 };
+
+// List the folders visible to the signed-in user over REST (resource-manager),
+// so the panel can offer them as a picker instead of a paste-the-id field and
+// auto-select when there is exactly one. Cached briefly; the /state poll only
+// calls it while no folder is set.
+async function loadFolders() {
+  if (!state.oauthToken) return [];
+  if (foldersCache.list && Date.now() - foldersCache.at < 60000) return foldersCache.list;
+  try {
+    const response = await fetch('https://resource-manager.api.cloud.yandex.net/resource-manager/v1/folders', {
+      headers: { Authorization: `Bearer ${state.oauthToken}` },
+    });
+    if (!response.ok) return foldersCache.list || [];
+    const body = await readJson(response);
+    foldersCache = { list: (body && body.folders) || [], at: Date.now() };
+    return foldersCache.list;
+  } catch {
+    return foldersCache.list || [];
+  }
+}
+
 async function readJson(response) {
   const text = await response.text();
   try { return JSON.parse(text); } catch { return { raw: text }; }
@@ -586,6 +608,9 @@ function stateView() {
     limits: limitsView(),
     folderId: folder,
     needsFolder: !!state.oauthToken && !folder,
+    folders: state.oauthToken && !folder
+      ? (foldersCache.list || []).map((f) => ({ id: f.id, name: f.name || f.id }))
+      : [],
     error: state.error || '',
     llmToken: state.llmTokenError
       ? { error: state.llmTokenError }
@@ -859,6 +884,16 @@ export function apply(ctx) {
             llmHealAt = Date.now();
             llmHealBusy = true;
             refreshLlmToken().finally(() => { llmHealBusy = false; });
+          }
+        }
+        // No folder set yet? Discover it over REST so the user does not have to
+        // paste an id. With exactly one folder there is nothing to choose, so
+        // select it; with several, stateView.folders feeds the panel's picker.
+        if (state.oauthToken && !folderId()) {
+          const folders = await loadFolders();
+          if (folders.length === 1 && folders[0] && folders[0].id) {
+            state.folderId = folders[0].id;
+            saveSettings();
           }
         }
         if (state.oauthToken
