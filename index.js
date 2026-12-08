@@ -500,14 +500,25 @@ async function enrichAccount() {
         return null;
       }
     };
-    // Resolve the organization for the folder actually in use: folder -> cloud ->
-    // organization. The folder id is known (state.folderId). Walking this chain
-    // (instead of grabbing the first cloud in the account) is what surfaces the
-    // right organization name; if any link is missing we fall back to the folder
-    // id so the panel still shows something meaningful.
+    // Resolve the organization for the folder actually in use. folderId() reads
+    // the id from env / settings / yc config (state.folderId alone can be empty).
+    // Primary: the precise chain folder -> cloud -> organization. The folder and
+    // cloud resources may not expose those links (API- or version-dependent), so
+    // if that yields nothing and the account has exactly one organization, use
+    // it — for a single-org account that is the folder's organization. Final
+    // fallbacks: the cloud name, then the folder id, so the panel always shows
+    // something meaningful.
     let orgName = '';
     let cloudName = '';
-    const folder = state.folderId;
+    const folder = folderId();
+    let orgsList = null;
+    const loadOrgs = async () => {
+      if (orgsList == null) {
+        const orgsBody = await getJson(`${OM}/organizations`);
+        orgsList = (orgsBody && orgsBody.organizations) || [];
+      }
+      return orgsList;
+    };
     let cloudId = '';
     if (folder) {
       const folderBody = await getJson(`${RM}/folders/${folder}`);
@@ -518,10 +529,13 @@ async function enrichAccount() {
       cloudName = (cloudBody && cloudBody.name) || '';
       const organizationId = cloudBody && cloudBody.organizationId;
       if (organizationId) {
-        const orgsBody = await getJson(`${OM}/organizations`);
-        const org = ((orgsBody && orgsBody.organizations) || []).find((item) => item.id === organizationId);
+        const org = (await loadOrgs()).find((item) => item.id === organizationId);
         orgName = (org && org.name) || '';
       }
+    }
+    if (!orgName) {
+      const list = await loadOrgs();
+      if (list.length === 1) orgName = list[0].name || '';
     }
     state.account = {
       name: '', login: '', email: '', avatar: '',
