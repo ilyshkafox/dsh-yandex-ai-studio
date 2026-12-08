@@ -203,25 +203,42 @@ function folderId() {
   return match ? match[1] : '';
 }
 
-let foldersCache = { list: null, at: 0 };
+let foldersCache = { list: null, at: 0, failedAt: 0 };
 
 // List the folders visible to the signed-in user over REST (resource-manager),
 // so the panel can offer them as a picker instead of a paste-the-id field and
 // auto-select when there is exactly one. Cached briefly; the /state poll only
-// calls it while no folder is set.
+// calls it while no folder is set. A bounded timeout and a failure backoff keep
+// a slow or failing endpoint from stalling /state or being hit on every poll.
 async function loadFolders() {
   if (!state.oauthToken) return [];
-  if (foldersCache.list && Date.now() - foldersCache.at < 60000) return foldersCache.list;
+  const now = Date.now();
+  if (foldersCache.list && now - foldersCache.at < 60000) return foldersCache.list;
+  if (now - foldersCache.failedAt < 60000) return foldersCache.list || [];
+  const token = state.oauthToken;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
   try {
     const response = await fetch('https://resource-manager.api.cloud.yandex.net/resource-manager/v1/folders', {
-      headers: { Authorization: `Bearer ${state.oauthToken}` },
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
     });
-    if (!response.ok) return foldersCache.list || [];
+    // The session may have changed while the request was in flight; drop the
+    // result rather than cache or return a previous account's list.
+    if (state.oauthToken !== token) return foldersCache.list || [];
+    if (!response.ok) {
+      foldersCache.failedAt = Date.now();
+      return foldersCache.list || [];
+    }
     const body = await readJson(response);
-    foldersCache = { list: (body && body.folders) || [], at: Date.now() };
-    return foldersCache.list;
+    const list = Array.isArray(body && body.folders) ? body.folders : [];
+    foldersCache = { list, at: Date.now(), failedAt: 0 };
+    return list;
   } catch {
+    if (state.oauthToken === token) foldersCache.failedAt = Date.now();
     return foldersCache.list || [];
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -417,6 +434,7 @@ async function restoreSignin() {
   restoreDone = true;
   if (!token) return;
   state.oauthToken = token;
+  foldersCache = { list: null, at: 0, failedAt: 0 };
   try {
     const account = (await fetchUserInfo(token))
       || (await fetchAccount(token))
@@ -743,6 +761,7 @@ function startLogin() {
       // stale operations abort instead of overwriting the fresh tokens.
       signinEpoch += 1;
       state.oauthToken = body.access_token;
+      foldersCache = { list: null, at: 0, failedAt: 0 };
       state.needsReauth = false;
       loggedOut = false;
       // Persist for the next activation (plugin update / DSH restart).
@@ -836,6 +855,7 @@ async function logout() {
   // re-published on the next sign-in.
   try { await credentialService()?.unset(LLM_TOKEN_REF); } catch {}
   state.oauthToken = '';
+  foldersCache = { list: null, at: 0, failedAt: 0 };
   state.needsReauth = false;
   state.account = null;
   state.usage = null;
@@ -889,9 +909,15 @@ export function apply(ctx) {
         // No folder set yet? Discover it over REST so the user does not have to
         // paste an id. With exactly one folder there is nothing to choose, so
         // select it; with several, stateView.folders feeds the panel's picker.
+        // Capture the session before awaiting: a logout/re-login while the
+        // request is in flight, or an explicit folder choice made meanwhile,
+        // must not be overwritten by the auto-select.
         if (state.oauthToken && !folderId()) {
+          const epoch = signinEpoch;
+          const token = state.oauthToken;
           const folders = await loadFolders();
-          if (folders.length === 1 && folders[0] && folders[0].id) {
+          if (epoch === signinEpoch && state.oauthToken === token && !folderId()
+            && folders.length === 1 && folders[0] && folders[0].id) {
             state.folderId = folders[0].id;
             saveSettings();
           }
