@@ -579,6 +579,9 @@ function stateView() {
     llmToken: state.llmTokenError
       ? { error: state.llmTokenError }
       : state.llmTokenAt ? { ok: true, at: state.llmTokenAt } : null,
+    modelProvider: state.modelProviderError
+      ? { error: state.modelProviderError }
+      : state.modelProviderAt ? { ok: true, folder: state.modelProviderFolder, at: state.modelProviderAt } : null,
   };
 }
 
