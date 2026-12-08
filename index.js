@@ -204,42 +204,52 @@ function folderId() {
 }
 
 let foldersCache = { list: null, at: 0, failedAt: 0 };
+let foldersInflight = null;
 
 // List the folders visible to the signed-in user over REST (resource-manager),
-// so the panel can offer them as a picker instead of a paste-the-id field and
-// auto-select when there is exactly one. Cached briefly; the /state poll only
-// calls it while no folder is set. A bounded timeout and a failure backoff keep
-// a slow or failing endpoint from stalling /state or being hit on every poll.
+// so the panel can show the current folder name, offer a picker to change it,
+// and auto-select when there is exactly one. The /state poll calls it while
+// signed in; a short cache, an in-flight guard, a bounded timeout and a failure
+// backoff keep it cheap and stop a slow or failing endpoint from stalling /state
+// or being hit on every poll.
 async function loadFolders() {
   if (!state.oauthToken) return [];
   const now = Date.now();
   if (foldersCache.list && now - foldersCache.at < 60000) return foldersCache.list;
   if (now - foldersCache.failedAt < 60000) return foldersCache.list || [];
+  if (foldersInflight) return foldersInflight;
   const token = state.oauthToken;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    const response = await fetch('https://resource-manager.api.cloud.yandex.net/resource-manager/v1/folders', {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: controller.signal,
-    });
-    // The session may have changed while the request was in flight; drop the
-    // result rather than cache or return a previous account's list.
-    if (state.oauthToken !== token) return foldersCache.list || [];
-    if (!response.ok) {
-      foldersCache.failedAt = Date.now();
+  foldersInflight = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch('https://resource-manager.api.cloud.yandex.net/resource-manager/v1/folders', {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: controller.signal,
+      });
+      // The session may have changed while the request was in flight; drop the
+      // result rather than cache or return a previous account's list.
+      if (state.oauthToken !== token) return foldersCache.list || [];
+      if (!response.ok) {
+        foldersCache.failedAt = Date.now();
+        return foldersCache.list || [];
+      }
+      const body = await readJson(response);
+      // Re-check after reading the body: the session can change during the read,
+      // and the handlers reset the cache — writing now would re-poison it.
+      if (state.oauthToken !== token) return foldersCache.list || [];
+      const list = Array.isArray(body && body.folders) ? body.folders : [];
+      foldersCache = { list, at: Date.now(), failedAt: 0 };
+      return list;
+    } catch {
+      if (state.oauthToken === token) foldersCache.failedAt = Date.now();
       return foldersCache.list || [];
+    } finally {
+      clearTimeout(timer);
+      foldersInflight = null;
     }
-    const body = await readJson(response);
-    const list = Array.isArray(body && body.folders) ? body.folders : [];
-    foldersCache = { list, at: Date.now(), failedAt: 0 };
-    return list;
-  } catch {
-    if (state.oauthToken === token) foldersCache.failedAt = Date.now();
-    return foldersCache.list || [];
-  } finally {
-    clearTimeout(timer);
-  }
+  })();
+  return foldersInflight;
 }
 
 async function readJson(response) {

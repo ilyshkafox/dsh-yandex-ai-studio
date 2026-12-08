@@ -54,6 +54,7 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState(false);
       const [folderDraft, setFolderDraft] = React.useState('');
       const [picking, setPicking] = React.useState(false);
+      const [folderError, setFolderError] = React.useState('');
       const poll = React.useRef(null);
       const sawPending = React.useRef(false);
       const wasLoggedIn = React.useRef(false);
@@ -106,6 +107,17 @@ window.__ModuleLoader__.load({
         }
       }, [busy, view]);
 
+      // The panel stays mounted across logout/re-login, so clear any half-used
+      // folder picker state when the session goes away — otherwise a stale draft
+      // or an open picker could resurface after signing back in.
+      React.useEffect(() => {
+        if (view && !view.loggedIn) {
+          setPicking(false);
+          setFolderDraft('');
+          setFolderError('');
+        }
+      }, [view && view.loggedIn]);
+
       const logout = async () => {
         try { await fetch('/ai-studio/logout', { method: 'POST' }); } catch {}
         await load();
@@ -114,29 +126,50 @@ window.__ModuleLoader__.load({
       const saveFolder = async () => {
         const folder = folderDraft.trim();
         if (!folder) return;
+        if (!/^[\w-]{5,64}$/.test(folder)) {
+          setFolderError('Неверный identifier папки');
+          return;
+        }
         try {
-          await fetch('/ai-studio/folder', {
+          const response = await fetch('/ai-studio/folder', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ folderId: folder }),
           });
+          if (!response.ok) {
+            setFolderError('Не удалось сохранить папку');
+            return;
+          }
+          setFolderError('');
           setFolderDraft('');
           await load();
           setPicking(false);
-        } catch {}
+        } catch {
+          setFolderError('Ошибка сети');
+        }
       };
 
       const pickFolder = async (id) => {
         if (!id) return;
         try {
-          await fetch('/ai-studio/folder', {
+          const response = await fetch('/ai-studio/folder', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ folderId: id }),
           });
+          if (!response.ok) {
+            setFolderError('Не удалось сохранить папку');
+            await load();
+            return;
+          }
+          setFolderError('');
+          setFolderDraft('');
           await load();
           setPicking(false);
-        } catch {}
+        } catch {
+          setFolderError('Ошибка сети');
+          await load();
+        }
       };
 
       const buttonStyle = {
@@ -222,7 +255,7 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', gap: 4, width: '100%', alignItems: 'center' } },
           h('input', {
             value: folderDraft,
-            onChange: (event) => setFolderDraft(event.target.value),
+            onChange: (event) => { setFolderDraft(event.target.value); setFolderError(''); },
             onKeyDown: (event) => { if (event.key === 'Enter') saveFolder(); },
             placeholder: 'folder-id',
             style: {
@@ -233,10 +266,13 @@ window.__ModuleLoader__.load({
           }),
           iconButton(saveFolder, 'Применить', h('polyline', { points: '20 6 9 17 4 12' })),
           view.folderId
-            ? iconButton(() => { setPicking(false); setFolderDraft(''); }, 'Отмена',
+            ? iconButton(() => { setPicking(false); setFolderDraft(''); setFolderError(''); }, 'Отмена',
                 h('line', { x1: 18, y1: 6, x2: 6, y2: 18 }),
                 h('line', { x1: 6, y1: 6, x2: 18, y2: 18 }))
-            : null));
+            : null),
+        folderError
+          ? h('div', { style: { fontSize: 10, color: '#d9534f', wordBreak: 'break-word' } }, folderError)
+          : null);
 
       // Current-folder row; the pencil opens (or closes) the picker.
       const folderRow = h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, width: '100%', fontSize: 11 } },
@@ -247,7 +283,7 @@ window.__ModuleLoader__.load({
             textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           },
         }, `Папка: ${currentFolderName}`),
-        iconButton(() => setPicking((p) => !p), 'Изменить папку',
+        iconButton(() => { setFolderError(''); setPicking((p) => !p); }, 'Изменить папку',
           h('path', { d: 'M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z' })));
 
       const folderControl = view.needsFolder
