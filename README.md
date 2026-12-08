@@ -26,14 +26,15 @@ sidebar's bottom-left corner.
   redirect on `http://localhost:1455`).
 - The OAuth sign-in token is persisted in DSH's local credential store
   (readable only by your OS user) so that signing in survives plugin updates
-  and DSH restarts; logging out removes it. IAM tokens are minted on demand;
-  the copy used by the model route is refreshed into the same store every six
-  hours. All tokens are sent only to Yandex endpoints: Yandex ID (account info),
-  the AI Studio usage API, and Resource Manager / Organization Manager (cloud
-  and organization names, for display).
-- A short-lived IAM token is minted by exchanging the OAuth sign-in token through
-  the Yandex IAM API — no external CLI is invoked. The plugin re-mints the IAM
-  token automatically while the sign-in token stays valid. When the sign-in token
+  and DSH restarts; logging out removes it. The same token is what the model
+  route uses; the plugin keeps a copy for it in the store and refreshes it on
+  sign-in. All tokens are sent only to Yandex endpoints: Yandex ID (account
+  info), the AI Studio usage API and models endpoint, and Resource Manager /
+  Organization Manager (cloud and organization names, for display).
+- The AI Studio models endpoint and the usage API both accept the OAuth
+  sign-in token directly as a Bearer, so no token exchange is required. An IAM
+  token is still exchanged via the Yandex IAM API (no external CLI is invoked),
+  but only as a best-effort for the optional org lookup. When the sign-in token
   itself expires, only a fresh sign-in can replace it: the panel then shows a
   «Обновить» (Refresh) button, and the plugin never re-authenticates on its own. Folder and
   cloud ids may still be read from the Yandex Cloud config file when present.
@@ -47,10 +48,9 @@ picker. In DSH Settings → Models, declare a custom pi-ai provider route for
 `https://apps.ai.api.cloud.yandex.net/v1` (OpenAI Chat Completions) with the
 `OpenAI-Project: <folder-id>` header and the subscription models as
 `gpt://<folder-id>/<model>/latest` ids. Point the route's credential reference
-at `YANDEX_AI_STUDIO_API_KEY`: the plugin then mints a fresh IAM token (by
-exchanging the panel sign-in token through the Yandex IAM API) and keeps that
-credential updated every six hours, so model calls never fail on an expired
-token.
+at `YANDEX_AI_STUDIO_API_KEY`: the plugin then keeps that credential set to the
+current OAuth sign-in token (which the endpoint accepts directly), refreshing it
+whenever you sign in, so model calls are authenticated automatically.
 
 ## Limitations
 
@@ -91,17 +91,19 @@ token.
   (PKCE, обратный адрес `http://localhost:1455`).
 - OAuth-токен входа сохраняется в локальном хранилище учётных данных DSH
   (читается только вашим ОС-пользователем), чтобы вход переживал обновления
-  плагина и перезапуски DSH; выход из аккаунта его удаляет. IAM-токены
-  выпускаются по требованию; копия для маршрута моделей обновляется в том же
-  хранилище каждые шесть часов. Все токены отправляются только в эндпоинты
-  Яндекса: Yandex ID (данные аккаунта), API лимитов AI Studio, Resource Manager /
-  Organization Manager (имена облака и организации — для отображения).
-- Короткоживущий IAM-токен выпускается обменом OAuth-токена входа через API IAM
-  Яндекса — внешние CLI не вызываются. Пока токен входа действителен, плагин
-  автоматически перевыпускает IAM-токен. Когда истекает срок самого токена входа,
-  заменить его можно только новым входом: в панели появляется кнопка «Обновить»,
-  сам плагин авторизоваться заново не пытается. Identifier'ы каталога и облака
-  могут также читаться из конфигурации Yandex Cloud, если она присутствует.
+  плагина и перезапуски DSH; выход из аккаунта его удаляет. Тот же токен
+  используется и маршрутом моделей; плагин держит его копию в этом хранилище и
+  обновляет при входе. Все токены отправляются только в эндпоинты
+  Яндекса: Yandex ID (данные аккаунта), API лимитов и эндпоинт моделей AI Studio,
+  Resource Manager / Organization Manager (имена облака и организации — для отображения).
+- Эндпоинт моделей и API лимитов AI Studio принимают OAuth-токен входа напрямую
+  как Bearer, поэтому обмен токенов не требуется. IAM-токен по-прежнему
+  выпускается через API IAM Яндекса (внешние CLI не вызываются), но только как
+  резерв для необязательного определения организации. Когда истекает срок самого
+  токена входа, заменить его можно только новым входом: в панели появляется
+  кнопка «Обновить», сам плагин авторизоваться заново не пытается.
+  Identifier'ы каталога и облака могут также читаться из конфигурации Yandex
+  Cloud, если она присутствует.
 - Единственная сохраняемая настройка — identifier каталога; она хранится в файле
   `yandex-ai-studio.json` в каталоге профиля DSH.
 
@@ -112,9 +114,9 @@ token.
 `https://apps.ai.api.cloud.yandex.net/v1` (OpenAI Chat Completions) с заголовком
 `OpenAI-Project: <folder-id>` и моделями подписки в виде id
 `gpt://<folder-id>/<модель>/latest`. Укажите для маршрута учётную запись
-`YANDEX_AI_STUDIO_API_KEY` — тогда плагин будет выпускать свежий IAM-токен (обменом
-токена входа из панели через API IAM Яндекса) и обновлять эту учётную запись
-каждые шесть часов, чтобы запросы к моделям не падали из-за истёкшего токена.
+`YANDEX_AI_STUDIO_API_KEY` — тогда плагин будет держать в этой учётной записи
+текущий OAuth-токен входа (эндпоинт принимает его напрямую) и обновлять её при
+входе, чтобы запросы к моделям авторизовывались автоматически.
 
 ## Ограничения
 

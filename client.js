@@ -168,8 +168,8 @@ window.__ModuleLoader__.load({
       const initial = (name.trim().charAt(0) || '?').toUpperCase();
       const limits = view.limits;
 
-      // The stored sign-in token can no longer mint IAM tokens and only a fresh
-      // sign-in can replace it. Offer a re-login button; the plugin never
+      // The limits endpoint rejected the stored sign-in token (401); only a
+      // fresh sign-in can replace it. Offer a re-login button; the plugin never
       // re-authenticates on its own.
       if (view.needsReauth) {
         return shell([

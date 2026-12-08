@@ -1,7 +1,7 @@
 /**
  * Yandex AI Studio: sign-in, account and subscription limits in the sidebar.
  *
- * Portable by design: no user-specific paths. IAM tokens and account data come
+ * Portable by design: no user-specific paths. OAuth tokens and account data come
  * exclusively from the Yandex OAuth API (no external CLI is invoked); the folder
  * id comes from YC_FOLDER_ID, plugin settings stored in the profile directory,
  * or a value the user enters in the panel.
@@ -247,10 +247,12 @@ function accountFromIdToken(idToken) {
 }
 
 // --- Yandex OAuth / IAM ------------------------------------------------------
-// IAM tokens are obtained exclusively through the Yandex OAuth API by exchanging
-// the Passport OAuth token; no external CLI is invoked. The plugin re-exchanges
-// the IAM token automatically while the sign-in (access) token stays valid; when
-// that token expires only a fresh sign-in can replace it (state.needsReauth).
+// The primary credential is the Yandex OAuth sign-in (access) token: both the
+// AI Studio models endpoint and the limits API accept it directly as a Bearer.
+// An IAM token is still exchanged via the Yandex IAM API (no external CLI), but
+// only as a best-effort for the optional org lookup — it never gates the model
+// route. When the sign-in token expires only a fresh sign-in replaces it
+// (state.needsReauth, set by the limits endpoint on 401).
 
 async function postIamExchange(oauthToken) {
   return fetch(IAM_URL, {
@@ -271,10 +273,10 @@ async function ensureIam(force = false) {
   // session's state (e.g. a dead-token 401 re-showing the button after re-login).
   if (epoch !== signinEpoch) throw new Error('IAM: сессия обновлена, повторите попытку');
   if (!response.ok || !body.iamToken) {
-    // 401 means the stored sign-in (access) token is no longer valid. Only a
-    // fresh sign-in can replace it, so flag the panel to show the re-login
-    // button; the plugin will not attempt to re-authenticate on its own.
-    if (response.status === 401) state.needsReauth = true;
+    // The AI Studio endpoints accept the OAuth sign-in token directly, so this
+    // IAM exchange is now only a best-effort for the optional org lookup. Never
+    // flip the re-login flag here — a failure must not look like an expired
+    // sign-in; only the limits endpoint (fetchUsage) decides that.
     throw new Error(`IAM: ${response.status} ${body.error_description || body.error || body.message || 'error'}`);
   }
   state.needsReauth = false;
@@ -285,11 +287,12 @@ async function ensureIam(force = false) {
 
 // --- DSH model route integration ---------------------------------------------
 // The DSH model system routes requests through provider adapters; the pi-ai
-// adapter can serve the Yandex AI Studio OpenAI-compatible endpoint. That route
-// authenticates with a Bearer credential that must stay fresh — IAM tokens live
-// at most 12 hours. The plugin keeps the credential reference populated: mint a
-// token via the Yandex OAuth exchange and store it through the credentials
-// service. The name matches the pi-ai route's apiKeyEnv.
+// adapter can serve the Yandex AI Studio OpenAI-compatible endpoint
+// (apps.ai.api.cloud.yandex.net). That endpoint accepts the Yandex OAuth
+// sign-in token directly as a Bearer — the same token the limits API uses — so
+// no IAM exchange is needed. The plugin keeps the credential reference
+// populated with the current sign-in token through the credentials service.
+// The name matches the pi-ai route's apiKeyEnv.
 const LLM_TOKEN_REF = 'YANDEX_AI_STUDIO_API_KEY';
 // The OAuth sign-in token is persisted in the local credential store so that
 // plugin updates and DSH restarts do not log the user out. Logout clears it.
@@ -370,9 +373,12 @@ async function refreshLlmToken() {
     ? hostCtx.get('credentials')
     : undefined;
   if (!credentials) return;
+  // The AI Studio endpoint (apps.ai.api.cloud.yandex.net) accepts the OAuth
+  // sign-in token directly as a Bearer — the very token the limits API uses.
+  // Publish it to the model-route credential; no IAM exchange is involved.
+  if (!state.oauthToken) return;
   try {
-    const token = await ensureIam(true);
-    await credentials.set(LLM_TOKEN_REF, token);
+    await credentials.set(LLM_TOKEN_REF, state.oauthToken);
     state.llmTokenAt = Date.now();
     state.llmTokenError = '';
   } catch (error) {
@@ -404,26 +410,21 @@ async function fetchUserInfo(oauthToken) {
 async function fetchUsage() {
   const folder = folderId();
   if (!folder) throw new Error('Не указан folder-id');
-  const attempts = [];
-  try {
-    attempts.push({ kind: 'iam', token: await ensureIam() });
-  } catch {}
-  if (state.oauthToken) attempts.push({ kind: 'oauth', token: state.oauthToken });
-  if (!attempts.length) throw new Error('Нет токена для запроса лимитов');
-  let lastError = '';
-  for (const attempt of attempts) {
-    const response = await fetch(USAGE_URL, {
-      headers: { Authorization: `Bearer ${attempt.token}`, 'x-folder-id': folder },
-    });
-    const body = await readJson(response);
-    if (response.ok) {
-      state.usage = body;
-      state.usageAt = Date.now();
-      return body;
-    }
-    lastError = `${response.status} ${body.error?.message || body.error?.code || 'error'}`;
+  if (!state.oauthToken) throw new Error('Нет токена для запроса лимитов');
+  const response = await fetch(USAGE_URL, {
+    headers: { Authorization: `Bearer ${state.oauthToken}`, 'x-folder-id': folder },
+  });
+  const body = await readJson(response);
+  if (response.ok) {
+    state.usage = body;
+    state.usageAt = Date.now();
+    state.needsReauth = false;
+    return body;
   }
-  throw new Error(`Usage: ${lastError}`);
+  // A 401 from the limits endpoint means the sign-in token itself is no longer
+  // valid; only a fresh sign-in can replace it, so show the re-login button.
+  if (response.status === 401) state.needsReauth = true;
+  throw new Error(`Usage: ${response.status} ${body.error?.message || body.error?.code || 'error'}`);
 }
 
 async function enrichAccount() {
@@ -699,6 +700,10 @@ async function logout() {
   state.pending = false;
   state.loginUrl = '';
   const removed = await clearPersistedOauthToken();
+  // The model-route credential is a copy of the sign-in token; drop it too so a
+  // logged-out session cannot keep calling the models. Best-effort — it is
+  // re-published on the next sign-in.
+  try { await credentialService()?.unset(LLM_TOKEN_REF); } catch {}
   state.oauthToken = '';
   state.needsReauth = false;
   state.iamToken = '';
@@ -836,8 +841,8 @@ export function apply(ctx) {
     void restoreSignin();
   }, 2000);
 
-  // Seed the DSH model route credential shortly after activation, then keep it
-  // fresh: IAM tokens live at most 12 hours, refresh every 6.
+  // Seed the DSH model route credential shortly after activation, then re-publish
+  // the current sign-in token on the same interval so it stays in sync.
   const seed = setTimeout(() => { void refreshLlmToken(); }, 3000);
   seed.unref?.();
   const llmTimer = setInterval(() => { void refreshLlmToken(); }, LLM_TOKEN_TTL_MS);
