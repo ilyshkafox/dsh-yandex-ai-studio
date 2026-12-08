@@ -31,13 +31,12 @@ sidebar's bottom-left corner.
   sign-in. All tokens are sent only to Yandex endpoints: Yandex ID (account
   info), the AI Studio usage API and models endpoint, and Resource Manager /
   Organization Manager (cloud and organization names, for display).
-- The AI Studio models endpoint and the usage API both accept the OAuth
-  sign-in token directly as a Bearer, so no token exchange is required. An IAM
-  token is still exchanged via the Yandex IAM API (no external CLI is invoked),
-  but only as a best-effort for the optional org lookup. When the sign-in token
-  itself expires, only a fresh sign-in can replace it: the panel then shows a
-  «Обновить» (Refresh) button, and the plugin never re-authenticates on its own. Folder and
-  cloud ids may still be read from the Yandex Cloud config file when present.
+- The AI Studio models endpoint, the usage API, and the org lookup all accept
+  the OAuth sign-in token directly as a Bearer, so no token exchange is
+  required. When the sign-in token itself expires, only a fresh sign-in can
+  replace it: the panel then shows a «Обновить» (Refresh) button, and the plugin
+  never re-authenticates on its own. Folder and cloud ids may still be read
+  from the Yandex Cloud config file when present.
 - The only persisted setting is the folder id, stored in `yandex-ai-studio.json`
   inside the DSH profile directory.
 
@@ -96,12 +95,10 @@ route by hand earlier, you can remove the duplicate.
   обновляет при входе. Все токены отправляются только в эндпоинты
   Яндекса: Yandex ID (данные аккаунта), API лимитов и эндпоинт моделей AI Studio,
   Resource Manager / Organization Manager (имена облака и организации — для отображения).
-- Эндпоинт моделей и API лимитов AI Studio принимают OAuth-токен входа напрямую
-  как Bearer, поэтому обмен токенов не требуется. IAM-токен по-прежнему
-  выпускается через API IAM Яндекса (внешние CLI не вызываются), но только как
-  резерв для необязательного определения организации. Когда истекает срок самого
-  токена входа, заменить его можно только новым входом: в панели появляется
-  кнопка «Обновить», сам плагин авторизоваться заново не пытается.
+- Эндпоинт моделей, API лимитов и поиск организации принимают OAuth-токен
+  входа напрямую как Bearer, поэтому обмен токенов не требуется. Когда истекает
+  срок самого токена входа, заменить его можно только новым входом: в панели
+  появляется кнопка «Обновить», сам плагин авторизоваться заново не пытается.
   Identifier'ы каталога и облака могут также читаться из конфигурации Yandex
   Cloud, если она присутствует.
 - Единственная сохраняемая настройка — identifier каталога; она хранится в файле

@@ -17,14 +17,13 @@ const AUTHORIZE_URL = 'https://auth.cloud.yandex.ru/oauth/authorize';
 const TOKEN_URL = 'https://auth.cloud.yandex.ru/oauth/token';
 const PASSPORT_AUTHORIZE_URL = 'https://oauth.yandex.ru/authorize';
 const PASSPORT_TOKEN_URL = 'https://oauth.yandex.ru/token';
-const IAM_URL = 'https://iam.api.cloud.yandex.net/iam/v1/tokens';
 const USAGE_URL = 'https://apps.ai.api.cloud.yandex.net/v1/api/codex/usage';
 const REDIRECT_URI = 'http://localhost:1455/auth/callback';
 const CALLBACK_TIMEOUT_MS = 10 * 60 * 1000;
 const USAGE_FRESH_MS = 15 * 1000;
 
 // "cloud" reuses the ycodex OAuth client and needs no secret; "passport" uses
-// an OAuth app registered on oauth.yandex.ru, whose token IAM accepts directly.
+// an OAuth app registered on oauth.yandex.ru (Yandex ID) instead.
 function oauthProvider() {
   return process.env.YC_OAUTH_PROVIDER === 'passport' ? 'passport' : 'cloud';
 }
@@ -124,8 +123,6 @@ function openBrowser(url) {
 const state = {
   oauthToken: '',
   needsReauth: false,
-  iamToken: '',
-  iamExpiresAt: 0,
   account: null,
   usage: null,
   usageAt: 0,
@@ -249,44 +246,12 @@ function accountFromIdToken(idToken) {
   return { name, login: claims.preferred_username || '', email: claims.email || '', avatar: claims.picture || '' };
 }
 
-// --- Yandex OAuth / IAM ------------------------------------------------------
-// The primary credential is the Yandex OAuth sign-in (access) token: both the
-// AI Studio models endpoint and the limits API accept it directly as a Bearer.
-// An IAM token is still exchanged via the Yandex IAM API (no external CLI), but
-// only as a best-effort for the optional org lookup — it never gates the model
-// route. When the sign-in token expires only a fresh sign-in replaces it
-// (state.needsReauth, set by the limits endpoint on 401).
-
-async function postIamExchange(oauthToken) {
-  return fetch(IAM_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ yandexPassportOauthToken: oauthToken }),
-  });
-}
-
-async function ensureIam() {
-  if (state.iamToken && Date.now() < state.iamExpiresAt - 5 * 60 * 1000) return state.iamToken;
-  if (!state.oauthToken) throw new Error('IAM: нет токена авторизации, войдите заново');
-  const epoch = signinEpoch;
-  const response = await postIamExchange(state.oauthToken);
-  const body = await readJson(response);
-  // The session may have been replaced (logout / re-login) while the exchange was
-  // in flight; drop the stale result instead of writing it over the fresh
-  // session's state (e.g. a dead-token 401 re-showing the button after re-login).
-  if (epoch !== signinEpoch) throw new Error('IAM: сессия обновлена, повторите попытку');
-  if (!response.ok || !body.iamToken) {
-    // The AI Studio endpoints accept the OAuth sign-in token directly, so this
-    // IAM exchange is now only a best-effort for the optional org lookup. Never
-    // flip the re-login flag here — a failure must not look like an expired
-    // sign-in; only the limits endpoint (fetchUsage) decides that.
-    throw new Error(`IAM: ${response.status} ${body.error_description || body.error || body.message || 'error'}`);
-  }
-  state.needsReauth = false;
-  state.iamToken = body.iamToken;
-  state.iamExpiresAt = Date.parse(body.expiresAt) || Date.now() + 60 * 60 * 1000;
-  return state.iamToken;
-}
+// --- Yandex OAuth -------------------------------------------------------------
+// The single credential is the Yandex OAuth sign-in (access) token: the AI
+// Studio models endpoint, the limits API, and the org lookup all use it
+// directly as a Bearer — no IAM exchange is involved. When the sign-in token
+// expires only a fresh sign-in replaces it (state.needsReauth, set by the
+// limits endpoint on 401).
 
 // --- DSH model route integration ---------------------------------------------
 // The DSH model system routes requests through provider adapters; the pi-ai
@@ -519,7 +484,8 @@ async function fetchUsage() {
 
 async function enrichAccount() {
   try {
-    const token = await ensureIam();
+    const token = state.oauthToken;
+    if (!token) return;
     const cloudsResponse = await fetch('https://resource-manager.api.cloud.yandex.net/resource-manager/v1/clouds', {
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -710,7 +676,6 @@ function startLogin() {
       loggedOut = false;
       // Persist for the next activation (plugin update / DSH restart).
       void persistOauthToken(body.access_token);
-      state.iamToken = '';
       state.account = (await fetchUserInfo(state.oauthToken))
         || (await fetchAccount(state.oauthToken))
         || accountFromIdToken(body.id_token);
@@ -801,8 +766,6 @@ async function logout() {
   try { await credentialService()?.unset(LLM_TOKEN_REF); } catch {}
   state.oauthToken = '';
   state.needsReauth = false;
-  state.iamToken = '';
-  state.iamExpiresAt = 0;
   state.account = null;
   state.usage = null;
   state.usageAt = 0;
