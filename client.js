@@ -55,6 +55,12 @@ window.__ModuleLoader__.load({
       const [folderDraft, setFolderDraft] = React.useState('');
       const [picking, setPicking] = React.useState(false);
       const [folderError, setFolderError] = React.useState('');
+      // Custom folder dropdown state. The menu is drawn inside the panel (never
+      // appended to document.body, per the UI plugin rules); folderMenuUp flips
+      // it above the trigger when the footer leaves no room below.
+      const [folderMenuOpen, setFolderMenuOpen] = React.useState(false);
+      const [folderMenuUp, setFolderMenuUp] = React.useState(false);
+      const folderTriggerRef = React.useRef(null);
       const poll = React.useRef(null);
       const sawPending = React.useRef(false);
       const wasLoggedIn = React.useRef(false);
@@ -115,8 +121,21 @@ window.__ModuleLoader__.load({
           setPicking(false);
           setFolderDraft('');
           setFolderError('');
+          setFolderMenuOpen(false);
         }
       }, [view && view.loggedIn]);
+
+      // Dismiss the folder menu on Escape, and whenever the picker closes, so a
+      // keyboard user can bail out and no orphaned menu outlives the panel state.
+      React.useEffect(() => {
+        if (!folderMenuOpen) return undefined;
+        const onKey = (event) => {
+          if (event.key === 'Escape') { event.stopPropagation(); setFolderMenuOpen(false); }
+        };
+        document.addEventListener('keydown', onKey);
+        return () => document.removeEventListener('keydown', onKey);
+      }, [folderMenuOpen]);
+      React.useEffect(() => { if (!picking) setFolderMenuOpen(false); }, [picking]);
 
       const logout = async () => {
         try { await fetch('/ai-studio/logout', { method: 'POST' }); } catch {}
@@ -234,23 +253,80 @@ window.__ModuleLoader__.load({
 
       const columnStyle = { display: 'flex', flexDirection: 'column', gap: 4, width: '100%' };
 
+      // Folder dropdown open/close. Placement is decided from the trigger's live
+      // rect: open upward when the footer leaves less room below than above.
+      const toggleFolderMenu = () => {
+        if (folderMenuOpen) { setFolderMenuOpen(false); return; }
+        const el = folderTriggerRef.current;
+        if (el) {
+          const r = el.getBoundingClientRect();
+          const below = window.innerHeight - r.bottom;
+          setFolderMenuUp(below < 220 && r.top > below);
+        }
+        setFolderMenuOpen(true);
+      };
+      const chooseFolder = (id) => { setFolderMenuOpen(false); pickFolder(id); };
+
       // Folder picker: a dropdown of folder names plus a manual id field, so the
       // list never blocks typing an id by hand. Choosing from the dropdown applies
       // right away; the ✓ button applies a typed id; ✕ cancels and keeps the
       // current folder (shown only when a folder is already set).
       const folderPicker = h('div', { style: columnStyle },
         folders.length >= 1
-          ? h('select', {
-              defaultValue: view.folderId || '',
-              onChange: (event) => { if (event.target.value) pickFolder(event.target.value); },
-              style: {
-                width: '100%', height: 24, padding: '0 6px', boxSizing: 'border-box',
-                border: '1px solid color-mix(in srgb, currentColor 22%, transparent)', borderRadius: 6,
-                background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11, cursor: 'pointer',
+          ? h('div', { style: { position: 'relative', width: '100%' } },
+              h('button', {
+                ref: folderTriggerRef,
+                type: 'button',
+                onClick: toggleFolderMenu,
+                'aria-haspopup': 'listbox',
+                'aria-expanded': folderMenuOpen,
+                style: {
+                  display: 'flex', alignItems: 'center', gap: 6, width: '100%', height: 24,
+                  padding: '0 6px', boxSizing: 'border-box', textAlign: 'left',
+                  border: '1px solid color-mix(in srgb, currentColor 22%, transparent)', borderRadius: 6,
+                  background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11, cursor: 'pointer',
+                },
               },
-            },
-              h('option', { value: '', disabled: true }, 'Выберите папку…'),
-              ...folders.map((f) => h('option', { key: f.id, value: f.id }, f.name || f.id)))
+                h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                  currentFolderName || 'Выберите папку…'),
+                h('svg', {
+                  width: 12, height: 12, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+                  strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+                  style: { flex: '0 0 auto', opacity: 0.6, transform: folderMenuOpen ? 'rotate(180deg)' : 'none', transition: 'transform .15s ease' },
+                }, h('polyline', { points: '6 9 12 15 18 9' }))),
+              folderMenuOpen
+                ? h(React.Fragment, null,
+                    h('div', { onClick: () => setFolderMenuOpen(false), style: { position: 'fixed', inset: 0, zIndex: 1000 } }),
+                    h('div', {
+                      role: 'listbox',
+                      style: {
+                        position: 'absolute', left: 0, right: 0, zIndex: 1001,
+                        ...(folderMenuUp ? { bottom: '100%', marginBottom: 4 } : { top: '100%', marginTop: 4 }),
+                        boxSizing: 'border-box', padding: 4, maxHeight: 220, overflowY: 'auto',
+                        borderRadius: 8, border: '1px solid var(--dsw-alias-border-l1)',
+                        background: 'var(--dsw-alias-bg-layer-2)',
+                      },
+                    },
+                      ...folders.map((f) => {
+                        const selected = f.id === view.folderId;
+                        return h('div', {
+                          key: f.id, role: 'option', 'aria-selected': selected,
+                          onClick: () => chooseFolder(f.id),
+                          onMouseEnter: (e) => { e.currentTarget.style.background = 'color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent)'; },
+                          onMouseLeave: (e) => { e.currentTarget.style.background = 'transparent'; },
+                          style: {
+                            display: 'flex', alignItems: 'center', gap: 6, padding: '6px 8px',
+                            borderRadius: 6, cursor: 'pointer', fontSize: 12,
+                            color: 'var(--dsw-alias-label-primary)',
+                          },
+                        },
+                          h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, f.name || f.id),
+                          selected
+                            ? h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, style: { flex: '0 0 auto' } },
+                                h('polyline', { points: '20 6 9 17 4 12' }))
+                            : null);
+                      })))
+                : null)
           : null,
         h('div', { style: { display: 'flex', gap: 4, width: '100%', alignItems: 'center' } },
           h('input', {

@@ -208,10 +208,11 @@ let foldersInflight = null;
 
 // List the folders visible to the signed-in user over REST (resource-manager),
 // so the panel can show the current folder name, offer a picker to change it,
-// and auto-select when there is exactly one. The /state poll calls it while
-// signed in; a short cache, an in-flight guard, a bounded timeout and a failure
-// backoff keep it cheap and stop a slow or failing endpoint from stalling /state
-// or being hit on every poll.
+// and auto-select when there is exactly one. Yandex Cloud scopes folders under
+// a cloud, so this lists the user's clouds first and then each cloud's folders.
+// The /state poll calls it while signed in; a short cache, an in-flight guard, a
+// bounded timeout and a failure backoff keep it cheap and stop a slow or failing
+// endpoint from stalling /state or being hit on every poll.
 async function loadFolders() {
   if (!state.oauthToken) return [];
   const now = Date.now();
@@ -220,25 +221,41 @@ async function loadFolders() {
   if (foldersInflight) return foldersInflight;
   const token = state.oauthToken;
   foldersInflight = (async () => {
+    const RM = 'https://resource-manager.api.cloud.yandex.net/resource-manager/v1';
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
+    const headers = { Authorization: `Bearer ${token}` };
     try {
-      const response = await fetch('https://resource-manager.api.cloud.yandex.net/resource-manager/v1/folders', {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: controller.signal,
-      });
+      const cloudsResponse = await fetch(`${RM}/clouds`, { headers, signal: controller.signal });
       // The session may have changed while the request was in flight; drop the
       // result rather than cache or return a previous account's list.
       if (state.oauthToken !== token) return foldersCache.list || [];
-      if (!response.ok) {
+      if (!cloudsResponse.ok) {
         foldersCache.failedAt = Date.now();
         return foldersCache.list || [];
       }
-      const body = await readJson(response);
-      // Re-check after reading the body: the session can change during the read,
-      // and the handlers reset the cache — writing now would re-poison it.
+      const cloudsBody = await cloudsResponse.json().catch(() => ({}));
       if (state.oauthToken !== token) return foldersCache.list || [];
-      const list = Array.isArray(body && body.folders) ? body.folders : [];
+      const clouds = Array.isArray(cloudsBody && cloudsBody.clouds) ? cloudsBody.clouds : [];
+      const all = [];
+      for (const cloud of clouds) {
+        if (!cloud || !cloud.id) continue;
+        // The gateway may want the cloud scope as camelCase or snake_case; on a
+        // 400 validation error, retry once with the other spelling.
+        let fr = null;
+        for (const key of ['cloudId', 'cloud_id']) {
+          fr = await fetch(`${RM}/folders?${key}=${encodeURIComponent(cloud.id)}`, { headers, signal: controller.signal });
+          if (fr.ok || fr.status !== 400) break;
+        }
+        if (state.oauthToken !== token) return foldersCache.list || [];
+        if (!fr || !fr.ok) continue;
+        const fb = await fr.json().catch(() => ({}));
+        if (state.oauthToken !== token) return foldersCache.list || [];
+        const list = Array.isArray(fb && fb.folders) ? fb.folders : [];
+        all.push(...list);
+      }
+      const seen = new Set();
+      const list = all.filter((f) => f && f.id && !seen.has(f.id) && seen.add(f.id));
       foldersCache = { list, at: Date.now(), failedAt: 0 };
       return list;
     } catch {
