@@ -6,7 +6,7 @@
   "scripts": {
     "release": "pwsh -NoProfile -File scripts/release.ps1"
   },
-  "engines": { "dsh": "^0.2.3-alpha.2" },
+  "engines": { "dsh": "^0.2.2" },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
