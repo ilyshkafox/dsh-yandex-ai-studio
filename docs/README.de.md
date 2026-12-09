@@ -72,5 +72,8 @@ das Duplikat entfernen.
   lokalen Anmeldeinformations-Tresor); zum Entfernen melde dich ab.
 - Das Anmeldefenster wird vom Hostprozess des Plugins geöffnet; unter Windows wird der
   Standardbrowser nach einem neuen Fenster gefragt, damit es im Vordergrund erscheint.
-- Der Organisationsname wird nach der Anmeldung asynchron aufgelöst; bis dahin wird die
-  E-Mail-Adresse unter dem Kontonamen angezeigt.
+- Der Organisationsname wird nach der Anmeldung asynchron aufgelöst. Unmittelbar nach
+  einem Neustart zeigt das Panel den zuletzt in der Profildatei
+  (`yandex-ai-studio.json`) zwischengespeicherten Wert und aktualisiert ihn im
+  Hintergrund; beim allerersten Lauf, bevor die erste Aktualisierung eintrifft, wird
+  die E-Mail-Adresse unter dem Kontonamen angezeigt.

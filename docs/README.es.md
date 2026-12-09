@@ -75,4 +75,7 @@ inicias sesión. Si añadiste esta ruta a mano antes, puedes eliminar el duplica
 - La ventana de inicio de sesión la abre el proceso host del plugin; en Windows se pide
   al navegador predeterminado una ventana nueva para que aparezca en primer plano.
 - El nombre de la organización se resuelve de forma asíncrona después del inicio de
-  sesión; hasta entonces se muestra el correo electrónico bajo el nombre de la cuenta.
+  sesión. Justo después de un reinicio el panel muestra el último valor guardado en
+  caché en el archivo de ajustes del perfil (`yandex-ai-studio.json`) y lo refresca
+  en segundo plano; en la primera ejecución, antes de que llegue el primer refresco,
+  se muestra el correo electrónico bajo el nombre de la cuenta.

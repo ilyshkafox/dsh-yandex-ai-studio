@@ -70,5 +70,7 @@ remover o duplicado.
   cofre local de credenciais); use o ícone de sair para removê-lo.
 - A janela de login é aberta pelo processo host do plugin; no Windows o navegador padrão
   é solicitado a abrir uma nova janela para que ela apareça em primeiro plano.
-- O nome da organização é resolvido de forma assíncrona após o login; até lá, o e-mail é
-  mostrado abaixo do nome da conta.
+- O nome da organização é resolvido de forma assíncrona após o login. Logo após um
+  reinício, o painel mostra o último valor em cache no arquivo de ajustes do perfil
+  (`yandex-ai-studio.json`) e o atualiza em segundo plano; na primeira execução,
+  antes de a primeira atualização chegar, o e-mail é mostrado abaixo do nome da conta.

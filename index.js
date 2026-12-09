@@ -265,13 +265,33 @@ function loadSettings() {
   try {
     const data = JSON.parse(readFileSync(path, 'utf8'));
     if (data && typeof data.folderId === 'string') state.folderId = data.folderId;
+    // Show the last resolved account right after startup while the live refresh
+    // is in flight. enrichedFolder is intentionally not restored: without it the
+    // /state probe re-resolves the organization for the current folder and the
+    // cache corrects itself within one network round trip.
+    const acc = data && data.account;
+    if (acc && typeof acc === 'object') {
+      const str = (value) => (typeof value === 'string' ? value : '');
+      state.account = {
+        name: str(acc.name), login: str(acc.login), email: str(acc.email),
+        avatar: str(acc.avatar), org: str(acc.org),
+      };
+    }
   } catch {}
 }
 
 function saveSettings() {
   const path = settingsPath();
   if (!path) return;
-  try { writeFileSync(path, JSON.stringify({ folderId: state.folderId }, null, 2)); } catch {}
+  try {
+    const acc = state.account;
+    const cache = acc && typeof acc === 'object' ? {
+      name: acc.name || '', login: acc.login || '', email: acc.email || '',
+      avatar: acc.avatar || '', org: acc.org || '',
+      enrichedFolder: acc.enrichedFolder || '', updatedAt: Date.now(),
+    } : null;
+    writeFileSync(path, JSON.stringify({ folderId: state.folderId, account: cache }, null, 2));
+  } catch {}
 }
 
 loadSettings();
@@ -567,7 +587,13 @@ async function restoreSignin() {
     // Only overwrite when the fetch actually returned a profile. A null here
     // (the userinfo endpoints reject the cloud sign-in token) must not wipe out
     // the organization that enrichAccount resolves through the cloud chain.
-    if (epoch === signinEpoch && account) state.account = account;
+    if (epoch === signinEpoch && account) {
+      const prev = state.account || {};
+      // The userinfo profile never carries the organization; keep the cached
+      // one until enrichAccount resolves a fresh value.
+      state.account = { ...prev, ...account, org: account.org || prev.org || '' };
+      saveSettings();
+    }
   } catch {}
   void (async () => {
     try {
@@ -723,6 +749,9 @@ async function enrichAccount() {
     // Mark the current folder as enriched so the /state probe stops polling once
     // it is resolved, and re-arms automatically if the folder changes.
     state.account.enrichedFolder = folder;
+    // Persist the resolved display values so the panel shows them immediately
+    // after the next startup while the live refresh is in flight.
+    saveSettings();
   } catch {}
 }
 
@@ -990,6 +1019,9 @@ async function logout() {
   foldersCache = { list: null, at: 0, failedAt: 0 };
   state.needsReauth = false;
   state.account = null;
+  // Drop the cached display values too: a logged-out session must not show the
+  // previous account's name or organization after a restart.
+  saveSettings();
   state.usage = null;
   state.usageAt = 0;
   state.llmTokenAt = 0;

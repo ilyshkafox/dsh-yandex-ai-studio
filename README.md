@@ -68,5 +68,7 @@ route by hand earlier, you can remove the duplicate.
   kept in the local credential store); use the logout icon to remove it.
 - The login window is opened by the plugin host process; on Windows the default
   browser is asked for a new window so that it appears in the foreground.
-- The organization name is resolved asynchronously after sign-in; until then the
-  e-mail is shown under the account name.
+- The organization name is resolved asynchronously after sign-in. Right after a
+  restart the panel shows the last value cached in the profile settings file
+  (`yandex-ai-studio.json`) and refreshes it in the background; on the very first
+  run, before the first refresh lands, the e-mail is shown under the account name.

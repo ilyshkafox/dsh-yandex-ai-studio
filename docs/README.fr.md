@@ -75,5 +75,8 @@ supprimer le doublon.
 - La fenêtre de connexion est ouverte par le processus hôte du plugin ; sous Windows, le
   navigateur par défaut est invité à ouvrir une nouvelle fenêtre afin qu'elle apparaisse
   au premier plan.
-- Le nom de l'organisation est résolu de manière asynchrone après la connexion ; jusqu'à
-  ce que celui-ci soit chargé, l'adresse e-mail est affichée sous le nom du compte.
+- Le nom de l'organisation est résolu de manière asynchrone après la connexion. Juste
+  après un redémarrage, le panneau affiche la dernière valeur mise en cache dans le
+  fichier de paramètres du profil (`yandex-ai-studio.json`) et la rafraîchit en
+  arrière-plan ; lors du tout premier lancement, avant l'arrivée du premier
+  rafraîchissement, l'adresse e-mail est affichée sous le nom du compte.
