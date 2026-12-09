@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "Yandex account and AI Studio subscription limits in the DSH sidebar.",
   "type": "module",
+  "scripts": {
+    "release": "pwsh -NoProfile -File scripts/release.ps1"
+  },
   "engines": { "dsh": "^0.2.3-alpha.2" },
   "exports": {
     ".": "./index.js",
