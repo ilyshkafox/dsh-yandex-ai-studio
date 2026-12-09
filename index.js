@@ -9,9 +9,10 @@
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const AUTHORIZE_URL = 'https://auth.cloud.yandex.ru/oauth/authorize';
 const TOKEN_URL = 'https://auth.cloud.yandex.ru/oauth/token';
@@ -21,6 +22,85 @@ const USAGE_URL = 'https://apps.ai.api.cloud.yandex.net/v1/api/codex/usage';
 const REDIRECT_URI = 'http://localhost:1455/auth/callback';
 const CALLBACK_TIMEOUT_MS = 10 * 60 * 1000;
 const USAGE_FRESH_MS = 15 * 1000;
+
+// --- Localization ---------------------------------------------------------------
+// Every user-facing phrase lives in locale/<lang>.json. The client half serves
+// the `panel` dictionaries through /ai-studio/locales and registers them in the
+// DSH locale service (so the panel follows the DSH language); this host half
+// renders the OAuth callback page in the visitor's language. English is the
+// fallback for every language.
+const LOCALE_DIR = join(dirname(fileURLToPath(import.meta.url)), 'locale');
+const LOCALES = loadLocaleDictionaries();
+
+function loadLocaleDictionaries() {
+  const result = {};
+  let names;
+  try {
+    names = readdirSync(LOCALE_DIR);
+  } catch {
+    return result;
+  }
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const id = name.slice(0, -'.json'.length);
+    try {
+      const data = JSON.parse(readFileSync(join(LOCALE_DIR, name), 'utf8'));
+      const panel = data && data.panel;
+      if (panel && typeof panel === 'object') result[id] = panel;
+    } catch {}
+  }
+  return result;
+}
+
+/** Translate one key through the locale chain (requested language, then English). */
+function translate(locale, key, params) {
+  for (const id of [locale, 'en']) {
+    const template = LOCALES[id] && LOCALES[id][key];
+    if (typeof template === 'string') {
+      return params
+        ? template.replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match))
+        : template;
+    }
+  }
+  return key;
+}
+
+/** Pick a supported locale from an HTTP Accept-Language header; English is the terminal. */
+function pickLocale(acceptLanguage) {
+  const supported = Object.keys(LOCALES);
+  if (supported.length === 0) return 'en';
+  for (const part of String(acceptLanguage || '').split(',')) {
+    const tag = part.split(';')[0].trim().toLowerCase();
+    if (!tag || tag === '*') continue;
+    const exact = supported.find((id) => id.toLowerCase() === tag);
+    if (exact) return exact;
+    const primary = tag.split('-')[0];
+    const match = supported.find((id) => id.toLowerCase().split('-')[0] === primary);
+    if (match) return match;
+  }
+  return 'en';
+}
+
+/**
+ * Error carrying a locale key instead of a pre-rendered message: the panel
+ * receives { key, params } through /ai-studio/state and translates it in the
+ * active DSH language. Technical errors (OAuth/network messages) travel as
+ * { text } and render verbatim.
+ */
+class LocalizedError extends Error {
+  constructor(key, params) {
+    super(key);
+    this.localeKey = key;
+    this.localeParams = params;
+  }
+}
+
+function errorDescriptor(error) {
+  if (error instanceof LocalizedError) {
+    return error.localeParams ? { key: error.localeKey, params: error.localeParams } : { key: error.localeKey };
+  }
+  return { text: error && error.message ? error.message : String(error) };
+}
 
 // "cloud" reuses the ycodex OAuth client and needs no secret; "passport" uses
 // an OAuth app registered on oauth.yandex.ru (Yandex ID) instead.
@@ -128,7 +208,7 @@ const state = {
   usageAt: 0,
   usageBusy: false,
   folderId: '',
-  error: '',
+  error: null,
   pending: false,
   loginUrl: '',
   llmTokenAt: 0,
@@ -197,7 +277,10 @@ function saveSettings() {
 loadSettings();
 
 function folderId() {
-  if (process.env.YC_FOLDER_ID) return process.env.YC_FOLDER_ID;
+  // The env override bypasses the /folder endpoint's validation, so apply the
+  // same id shape here before the value can ever reach a URL path segment.
+  const env = process.env.YC_FOLDER_ID;
+  if (env && /^[\w-]{5,64}$/.test(env)) return env;
   if (state.folderId) return state.folderId;
   const match = ycConfig().match(/folder-id:\s*([\w-]+)/);
   return match ? match[1] : '';
@@ -231,6 +314,9 @@ async function loadFolders() {
       // result rather than cache or return a previous account's list.
       if (state.oauthToken !== token) return foldersCache.list || [];
       if (!cloudsResponse.ok) {
+        // An expired sign-in token here is the same dead end as the limits
+        // endpoint: surface the re-login button instead of a silently empty list.
+        if (cloudsResponse.status === 401) state.needsReauth = true;
         foldersCache.failedAt = Date.now();
         return foldersCache.list || [];
       }
@@ -240,19 +326,27 @@ async function loadFolders() {
       const all = [];
       for (const cloud of clouds) {
         if (!cloud || !cloud.id) continue;
-        // The gateway may want the cloud scope as camelCase or snake_case; on a
-        // 400 validation error, retry once with the other spelling.
-        let fr = null;
-        for (const key of ['cloudId', 'cloud_id']) {
-          fr = await fetch(`${RM}/folders?${key}=${encodeURIComponent(cloud.id)}`, { headers, signal: controller.signal });
-          if (fr.ok || fr.status !== 400) break;
+        // One cloud failing — or the shared timeout aborting mid-loop — must not
+        // drop the folders already collected from the others, so each cloud is
+        // fetched under its own guard and an error only skips that cloud.
+        try {
+          // The gateway may want the cloud scope as camelCase or snake_case; on a
+          // 400 validation error, retry once with the other spelling.
+          let fr = null;
+          for (const key of ['cloudId', 'cloud_id']) {
+            fr = await fetch(`${RM}/folders?${key}=${encodeURIComponent(cloud.id)}`, { headers, signal: controller.signal });
+            if (fr.ok || fr.status !== 400) break;
+          }
+          if (state.oauthToken !== token) return foldersCache.list || [];
+          if (fr && fr.status === 401) state.needsReauth = true;
+          if (!fr || !fr.ok) continue;
+          const fb = await fr.json().catch(() => ({}));
+          if (state.oauthToken !== token) return foldersCache.list || [];
+          const list = Array.isArray(fb && fb.folders) ? fb.folders : [];
+          all.push(...list);
+        } catch {
+          continue;
         }
-        if (state.oauthToken !== token) return foldersCache.list || [];
-        if (!fr || !fr.ok) continue;
-        const fb = await fr.json().catch(() => ({}));
-        if (state.oauthToken !== token) return foldersCache.list || [];
-        const list = Array.isArray(fb && fb.folders) ? fb.folders : [];
-        all.push(...list);
       }
       const seen = new Set();
       const list = all.filter((f) => f && f.id && !seen.has(f.id) && seen.add(f.id));
@@ -270,6 +364,10 @@ async function loadFolders() {
 }
 
 async function readJson(response) {
+  // Guard against a misbehaving endpoint (or an intervening proxy) streaming an
+  // unbounded body into host memory; refuse anything declaring over 2 MB.
+  const declared = Number(response.headers.get('content-length'));
+  if (declared > 2 * 1024 * 1024) return { raw: '' };
   const text = await response.text();
   try { return JSON.parse(text); } catch { return { raw: text }; }
 }
@@ -477,10 +575,10 @@ async function restoreSignin() {
       if (epoch !== signinEpoch) return;
       await enrichAccount();
       if (epoch !== signinEpoch) return;
-      state.error = '';
+      state.error = null;
     } catch (error) {
       if (epoch !== signinEpoch) return;
-      state.error = error.message;
+      state.error = errorDescriptor(error);
     }
   })();
 }
@@ -534,8 +632,8 @@ async function fetchUserInfo(oauthToken) {
 
 async function fetchUsage() {
   const folder = folderId();
-  if (!folder) throw new Error('Не указан folder-id');
-  if (!state.oauthToken) throw new Error('Нет токена для запроса лимитов');
+  if (!folder) throw new LocalizedError('errNoFolder');
+  if (!state.oauthToken) throw new LocalizedError('errNoToken');
   const response = await fetch(USAGE_URL, {
     headers: { Authorization: `Bearer ${state.oauthToken}`, 'x-folder-id': folder },
   });
@@ -591,11 +689,13 @@ async function enrichAccount() {
     let folderBody = null;
     let cloudBody = null;
     if (folder) {
-      folderBody = await getJson(`${RM}/folders/${folder}`);
+      // folder / cloudId come from the API or the environment; encode them into
+      // the path segment so a crafted value cannot rewrite the request path.
+      folderBody = await getJson(`${RM}/folders/${encodeURIComponent(folder)}`);
       cloudId = (folderBody && folderBody.cloudId) || '';
     }
     if (cloudId) {
-      cloudBody = await getJson(`${RM}/clouds/${cloudId}`);
+      cloudBody = await getJson(`${RM}/clouds/${encodeURIComponent(cloudId)}`);
       cloudName = (cloudBody && cloudBody.name) || '';
       const organizationId = cloudBody && cloudBody.organizationId;
       if (organizationId) {
@@ -656,7 +756,7 @@ function stateView() {
     folders: state.oauthToken
       ? (foldersCache.list || []).map((f) => ({ id: f.id, name: f.name || f.id }))
       : [],
-    error: state.error || '',
+    error: state.error || null,
     llmToken: state.llmTokenError
       ? { error: state.llmTokenError }
       : state.llmTokenAt ? { ok: true, at: state.llmTokenAt } : null,
@@ -679,17 +779,22 @@ function escHtml(value) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-function callbackPage(result) {
+function callbackPage(result, req) {
+  // The callback tab is a plain browser page, not part of the DSH GUI, so it
+  // picks the language from the request's Accept-Language header.
+  const locale = pickLocale(req && req.headers ? req.headers['accept-language'] : '');
+  const tr = (key, params) => translate(locale, key, params);
   const ok = !!(result && result.ok);
+  const detail = result && result.detail ? escHtml(result.detail) : '';
   const text = ok
-    ? 'Вход выполнен.'
-    : `Вход не завершён: ${escHtml((result && result.detail) || 'неизвестная ошибка')}`;
+    ? tr('callbackSuccess')
+    : tr('callbackFailed', { detail: detail || escHtml(tr('callbackUnknownError')) });
   const color = ok ? '#111' : '#d9534f';
   // This tab was opened by the host (not by a script), so window.close() will
   // not work here; just tell the user they can close it and return to DSH.
   const hint = ok
-    ? 'Можно закрыть эту вкладку и вернуться в DSH.'
-    : 'Эту вкладку можно закрыть вручную.';
+    ? tr('callbackHintOk')
+    : tr('callbackHintClosed');
   return '<!doctype html><meta charset="utf-8"><title>AI Studio</title>'
     + `<body style="font:16px system-ui;padding:40px;color:${color}">${text}`
     + `<p style="font-size:13px;color:#666">${hint}</p>`;
@@ -734,12 +839,12 @@ function startLogin() {
     // A prefetch or favicon-style request must not settle the pending login.
     if (!code && !error) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(callbackPage(null));
+      res.end(callbackPage(null, req));
       return;
     }
     if (settled) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(callbackPage({ ok: false, detail: 'сессия входа уже закрыта, нажмите «Войти» ещё раз' }));
+      res.end(callbackPage({ ok: false, detail: translate(pickLocale(req.headers['accept-language']), 'errSessionClosed') }, req));
       return;
     }
     settled = true;
@@ -748,10 +853,10 @@ function startLogin() {
     closeLoginServer();
     const finish = (result) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(callbackPage(result));
+      res.end(callbackPage(result, req));
     };
     if (error) {
-      state.error = `Вход отклонён: ${error}`;
+      state.error = { key: 'errLoginDenied', params: { reason: error } };
       state.pending = false;
       finish({ ok: false, detail: error });
       return;
@@ -761,7 +866,7 @@ function startLogin() {
       // another website hitting the loopback port) must not abort the pending
       // login; the user simply starts it again.
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(callbackPage(null));
+      res.end(callbackPage(null, req));
       return;
     }
     try {
@@ -812,14 +917,14 @@ function startLogin() {
           if (epoch !== signinEpoch) return;
           await enrichAccount();
           if (epoch !== signinEpoch) return;
-          state.error = '';
+          state.error = null;
         } catch (error) {
           if (epoch !== signinEpoch) return;
-          state.error = error.message;
+          state.error = errorDescriptor(error);
         }
       })();
     } catch (error) {
-      state.error = error.message;
+      state.error = errorDescriptor(error);
       state.pending = false;
       finish({ ok: false, detail: error.message });
     }
@@ -832,7 +937,7 @@ function startLogin() {
     settled = true;
     closeLoginServer();
     state.pending = false;
-    state.error = 'Время ожидания входа истекло';
+    state.error = { key: 'errLoginTimeout' };
   }, CALLBACK_TIMEOUT_MS);
   loginTimer = timer;
 
@@ -849,8 +954,8 @@ function startLogin() {
     clearTimeout(loginTimer);
     state.pending = false;
     state.error = error.code === 'EADDRINUSE'
-      ? 'Порт 1455 занят другим процессом. Закройте его (или перезапустите DSH) и нажмите «Войти» снова.'
-      : `Локальный порт 1455 недоступен: ${error.message}`;
+      ? { key: 'errPortBusy' }
+      : { key: 'errPortUnavailable', params: { detail: error.message } };
   });
 
   // Bind loopback interfaces only (RFC 8252): 127.0.0.1 plus ::1 for browsers
@@ -889,9 +994,7 @@ async function logout() {
   state.usageAt = 0;
   state.llmTokenAt = 0;
   state.llmTokenError = '';
-  state.error = removed
-    ? ''
-    : 'Не удалось удалить сохранённый токен из хранилища; перезапустите DSH и выйдите снова';
+  state.error = removed ? null : { key: 'errLogoutCleanup' };
   return { ok: true };
 }
 
@@ -900,11 +1003,11 @@ async function refreshUsage() {
   state.usageBusy = true;
   try {
     await fetchUsage();
-    state.error = '';
+    state.error = null;
   } catch (error) {
     // A missing folder id is already shown by the needsFolder input; keep the
     // error line free of that noise.
-    if (folderId()) state.error = error.message;
+    if (folderId()) state.error = errorDescriptor(error);
   } finally {
     state.usageBusy = false;
   }
@@ -934,11 +1037,14 @@ export function apply(ctx) {
           }
         }
         // Keep the folder list current over REST so the panel can show the
-        // current folder name and offer a picker to change it. When no folder is
-        // set yet, auto-select if there is exactly one (nothing to choose).
-        // Capture the session before awaiting: a logout/re-login while the
-        // request is in flight, or an explicit folder choice made meanwhile,
-        // must not be overwritten by the auto-select.
+        // current folder name and offer a picker to change it. Awaited (not
+        // backgrounded) so the picker is never empty on first paint: a
+        // fire-and-forget load leaves foldersCache empty for this poll and,
+        // when the client polls slowly, for a whole minute. loadFolders returns
+        // its cache instantly when fresh, so this only waits on a real (re)fetch,
+        // bounded by that request's timeout. Capture the session before awaiting
+        // so a logout/re-login or a concurrent folder choice cannot be
+        // overwritten by the single-folder auto-select below.
         if (state.oauthToken) {
           const epoch = signinEpoch;
           const token = state.oauthToken;
@@ -979,6 +1085,14 @@ export function apply(ctx) {
         }
         return json(stateView());
       },
+    }),
+    ctx.webServer.register({
+      kind: 'exact',
+      path: '/ai-studio/locales',
+      auth: 'required',
+      // The panel dictionaries from locale/<lang>.json; the client registers
+      // them in the DSH locale service so the panel follows the DSH language.
+      resource: async () => json({ locales: LOCALES }),
     }),
     ctx.webServer.register({
       kind: 'exact',

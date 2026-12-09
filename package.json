@@ -1,16 +1,16 @@
 {
-  "name": "@local/dsh-yandex-ai-studio",
-  "version": "1.1.0",
-  "private": true,
+  "name": "dsh-yandex-ai-studio",
+  "version": "1.0.0",
   "description": "Yandex account and AI Studio subscription limits in the DSH sidebar.",
   "type": "module",
+  "engines": { "dsh": "^0.2.3-alpha.2" },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["index.js", "client.js", "cordis.patch.yml", "locale/*.json", "icon.svg"],
+  "files": ["index.js", "client.js", "cordis.patch.yml", "locale/*.json", "docs", "icon.svg"],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {
