@@ -15,6 +15,10 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      commit:
+        description: 'Release commit to pin in the catalog (default: HEAD of the checked-out ref)'
+        required: false
 
 permissions:
   contents: read
@@ -42,6 +46,8 @@ jobs:
       - name: Record the new version in the catalog plugin file
         if: env.CATALOG_TOKEN != ''
         id: record
+        env:
+          INPUT_COMMIT: ${{ inputs.commit }}
         run: |
           if [ "${GITHUB_EVENT_NAME}" = "release" ]; then
             version="${GITHUB_REF_NAME#v}"
@@ -49,7 +55,12 @@ jobs:
             version="$(node -p 'JSON.parse(require("fs").readFileSync("package.json","utf8")).version')"
           fi
           engines="$(node -p 'JSON.parse(require("fs").readFileSync("package.json","utf8")).engines.dsh')"
-          commit="$(git rev-parse HEAD)"
+          commit="$INPUT_COMMIT"
+          if [ -z "$commit" ]; then commit="$(git rev-parse HEAD)"; fi
+          if ! printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::commit input must be a 40-hex-digit SHA, got: $commit"
+            exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           node -e '
             const fs = require("fs");
