@@ -32,24 +32,18 @@ jobs:
           path: '*.tgz'
           if-no-files-found: error
 
-  # Publishes to npm on tag pushes. The `secrets` context is NOT available in
-  # a job-level `if` (GitHub rejects the whole workflow file for it), so the
-  # token is checked in a first step instead: without the NPM_TOKEN repository
-  # secret (Settings > Secrets and variables > Actions) the job fails loudly
-  # rather than silently skipping the publish.
+  # Publishes to npm on tag pushes through npm trusted publishing (OIDC): the
+  # npmjs.com package is configured to trust this repository + workflow file,
+  # so no NPM_TOKEN secret is needed — GitHub mints the publish token per run.
+  # `id-token: write` is what lets the job request it.
   publish:
     needs: build
     if: ${{ startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - name: Check NPM_TOKEN secret
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -z "$NPM_TOKEN" ]; then
-            echo "::error::NPM_TOKEN secret is not set — add it under Settings > Secrets and variables > Actions, then re-run this workflow."
-            exit 1
-          fi
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -64,6 +58,4 @@ jobs:
             exit 1
           fi
       - name: npm publish
-        run: npm publish
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public
