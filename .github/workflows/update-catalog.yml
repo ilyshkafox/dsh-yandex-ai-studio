@@ -76,6 +76,25 @@ jobs:
             fs.writeFileSync(path, JSON.stringify(entry, null, 2) + "\n");
           ' "$version" "$engines" "$commit" "$(date +%s)"
 
+      - name: Validate the catalog change before opening the MR
+        if: env.CATALOG_TOKEN != ''
+        run: |
+          node catalog/scripts/validate-plugins.mjs
+          # The release must touch nothing in the catalog except this plugin's
+          # own file; anything else means the checkout or the edit drifted.
+          changed="$(git -C catalog status --porcelain)"
+          echo "catalog changes:"
+          echo "$changed"
+          if ! printf '%s\n' "$changed" | grep -q -F 'plugins/dsh-yandex-ai-studio.json'; then
+            echo '::error::the plugin file was not changed; refusing to open an empty MR'
+            exit 1
+          fi
+          extra="$(printf '%s\n' "$changed" | grep -v -F 'plugins/dsh-yandex-ai-studio.json' || true)"
+          if [ -n "$extra" ]; then
+            echo "::error::unexpected catalog changes besides the plugin file: $extra"
+            exit 1
+          fi
+
       - name: Push the branch and open the merge request
         if: env.CATALOG_TOKEN != ''
         env:
