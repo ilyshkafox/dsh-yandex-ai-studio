@@ -5,7 +5,7 @@
     "detail": "docs/README.de.md"
   },
   "panel": {
-    "signIn": "Anmelden",
+    "signIn": "Mit Yandex anmelden",
     "waitingLogin": "Anmeldung läuft…",
     "refresh": "Aktualisieren",
     "logout": "Abmelden",

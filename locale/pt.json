@@ -5,7 +5,7 @@
     "detail": "docs/README.pt.md"
   },
   "panel": {
-    "signIn": "Entrar",
+    "signIn": "Entrar com o Yandex",
     "waitingLogin": "Aguardando login…",
     "refresh": "Atualizar",
     "logout": "Sair",

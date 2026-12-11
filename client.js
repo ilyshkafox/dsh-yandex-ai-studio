@@ -238,22 +238,37 @@ window.__ModuleLoader__.load({
 
       const openLogin = () => {
         // Electron blocks window.open / target=_blank, so the HOST opens the
-        // system browser (in a new foreground window). We only trigger it and
-        // poll for the result. If the host endpoint fails, stop polling instead
-        // of leaving the button stuck on the waiting label for the whole window.
+        // system browser (in the existing instance when one is running). We only
+        // trigger it and poll for the result. If the host endpoint fails, stop
+        // polling instead of leaving the button stuck on the waiting label for
+        // the whole window.
         startPolling();
-        fetch('/ai-studio/login', { method: 'POST' }).catch(() => {
+        // The OAuth callback page opens outside DSH, so it cannot read the DSH
+        // locale service; hand the active language (<html lang>, set by the
+        // locale service) to the host so the callback renders in the same
+        // language as the panel.
+        let locale = '';
+        try { locale = (document.documentElement.lang || '').split('-')[0]; } catch {}
+        fetch('/ai-studio/login', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ locale }),
+        }).catch(() => {
           if (poll.current) clearInterval(poll.current);
           setBusy(false);
         });
       };
 
       if (!wide) {
+        // Icon-only trigger: the red Yandex «Я» marks it as the Yandex
+        // sign-in, the full label lives in the tooltip.
         return h('button', {
           type: 'button',
           style: { ...buttonStyle, width: 32, height: 30, padding: 0 },
-          title: 'AI Studio', onClick: openLogin, 'aria-label': 'AI Studio',
-        }, h('span', { style: { fontSize: 14, lineHeight: 1 } }, '◎'));
+          title: 'AI Studio — Yandex', onClick: openLogin, 'aria-label': 'AI Studio — Yandex',
+        }, h('span', {
+          style: { fontSize: 15, lineHeight: 1, fontWeight: 700, color: '#fc3f1d' },
+        }, 'Я'));
       }
 
       const shell = (children) => h('div', {

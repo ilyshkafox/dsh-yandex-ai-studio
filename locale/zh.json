@@ -5,7 +5,7 @@
     "detail": "docs/README.zh.md"
   },
   "panel": {
-    "signIn": "登录",
+    "signIn": "使用 Yandex 登录",
     "waitingLogin": "等待登录…",
     "refresh": "刷新",
     "logout": "退出登录",

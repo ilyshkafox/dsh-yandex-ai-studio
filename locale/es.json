@@ -5,7 +5,7 @@
     "detail": "docs/README.es.md"
   },
   "panel": {
-    "signIn": "Iniciar sesión",
+    "signIn": "Iniciar sesión con Yandex",
     "waitingLogin": "Esperando el inicio de sesión…",
     "refresh": "Actualizar",
     "logout": "Cerrar sesión",

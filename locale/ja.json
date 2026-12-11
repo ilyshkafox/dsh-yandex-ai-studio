@@ -5,7 +5,7 @@
     "detail": "docs/README.ja.md"
   },
   "panel": {
-    "signIn": "ログイン",
+    "signIn": "Yandexでログイン",
     "waitingLogin": "ログイン待機中…",
     "refresh": "更新",
     "logout": "ログアウト",

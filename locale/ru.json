@@ -5,7 +5,7 @@
     "detail": "docs/README.ru.md"
   },
   "panel": {
-    "signIn": "Войти",
+    "signIn": "Войти через Яндекс",
     "waitingLogin": "Ожидание входа…",
     "refresh": "Обновить",
     "logout": "Выйти",

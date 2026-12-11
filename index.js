@@ -156,10 +156,10 @@ function getBrowserExe() {
  * process. The DSH GUI is Electron and blocks window.open / target=_blank, so
  * the browser has to be started here.
  *
- * On Windows we prefer asking the browser for a NEW window (--new-window): a
- * fresh top-level window is placed in the foreground, whereas handing the URL
- * to the already-running browser opens a background tab hidden behind the DSH
- * window. Falls back to the shell default (Start-Process) otherwise.
+ * On Windows we hand the URL to the browser executable WITHOUT --new-window:
+ * a running browser opens it as a tab in its existing window (and activates
+ * it); only when no browser instance is running does a new window start.
+ * Falls back to the shell default (Start-Process) otherwise.
  */
 function openBrowser(url) {
   const opts = { detached: true, stdio: 'ignore' };
@@ -180,7 +180,10 @@ function openBrowser(url) {
       const exe = getBrowserExe();
       if (exe) {
         try {
-          const child = spawn(exe, ['--new-window', url], opts);
+          // No --new-window: reuse the already-running browser instance so the
+          // authorize page opens as a tab in the existing window instead of a
+          // separate new window.
+          const child = spawn(exe, [url], opts);
           child.on('error', () => shellDefault());
           child.unref();
           return true;
@@ -211,6 +214,9 @@ const state = {
   error: null,
   pending: false,
   loginUrl: '',
+  // Language the panel reported when the login started; the OAuth callback
+  // page (rendered outside DSH) uses it instead of the browser's own locale.
+  loginLocale: '',
   llmTokenAt: 0,
   llmTokenError: '',
   modelProviderAt: 0,
@@ -809,9 +815,11 @@ function escHtml(value) {
 }
 
 function callbackPage(result, req) {
-  // The callback tab is a plain browser page, not part of the DSH GUI, so it
-  // picks the language from the request's Accept-Language header.
-  const locale = pickLocale(req && req.headers ? req.headers['accept-language'] : '');
+  // The callback tab is a plain browser page outside the DSH GUI, so it uses
+  // the language the panel reported at login start; the request's
+  // Accept-Language header is only the fallback.
+  const requested = state.loginLocale && LOCALES[state.loginLocale] ? state.loginLocale : '';
+  const locale = requested || pickLocale(req && req.headers ? req.headers['accept-language'] : '');
   const tr = (key, params) => translate(locale, key, params);
   const ok = !!(result && result.ok);
   const detail = result && result.detail ? escHtml(result.detail) : '';
@@ -819,18 +827,24 @@ function callbackPage(result, req) {
     ? tr('callbackSuccess')
     : tr('callbackFailed', { detail: detail || escHtml(tr('callbackUnknownError')) });
   const color = ok ? '#111' : '#d9534f';
-  // This tab was opened by the host (not by a script), so window.close() will
-  // not work here; just tell the user they can close it and return to DSH.
+  // Best-effort auto-close: the tab was opened by the host process, so most
+  // browsers refuse window.close() for it — the manual hint stays hidden and
+  // only appears (after a short grace period) when the close did not work.
   const hint = ok
     ? tr('callbackHintOk')
     : tr('callbackHintClosed');
   return '<!doctype html><meta charset="utf-8"><title>AI Studio</title>'
     + `<body style="font:16px system-ui;padding:40px;color:${color}">${text}`
-    + `<p style="font-size:13px;color:#666">${hint}</p>`;
+    + `<p id="yc-close-hint" style="font-size:13px;color:#666;display:none">${hint}</p>`
+    + '<script>try{window.close()}catch(e){}'
+    + 'setTimeout(function(){if(!window.closed){var e=document.getElementById("yc-close-hint");if(e)e.style.display="block";}},400)</script>';
 }
 
-function startLogin() {
+function startLogin(locale) {
   if (state.pending) return { started: true, url: state.loginUrl };
+  // Keep the panel's language for the OAuth callback page; anything unknown
+  // falls back to the request's Accept-Language when the page renders.
+  state.loginLocale = locale && LOCALES[locale] ? locale : '';
   clearTimeout(loginRetryTimer);
   clearTimeout(loginTimer);
   closeLoginServer();
@@ -1010,6 +1024,7 @@ async function logout() {
   closeLoginServer();
   state.pending = false;
   state.loginUrl = '';
+  state.loginLocale = '';
   const removed = await clearPersistedOauthToken();
   // The model-route credential is a copy of the sign-in token; drop it too so a
   // logged-out session cannot keep calling the models. Best-effort — it is
@@ -1130,12 +1145,21 @@ export function apply(ctx) {
       kind: 'exact',
       path: '/ai-studio/login',
       auth: 'required',
-      handler: (req, res) => {
+      handler: async (req, res) => {
         if (req.method !== 'POST') {
           res.writeHead(405, { 'content-type': 'application/json' }).end('{"error":"method"}');
           return;
         }
-        const { url } = startLogin();
+        // The panel sends its active DSH language; a bounded read keeps a
+        // misbehaving client from streaming an unbounded body.
+        let body = '';
+        for await (const chunk of req) {
+          body += chunk;
+          if (body.length > 4096) break;
+        }
+        let locale = '';
+        try { locale = String(JSON.parse(body || '{}').locale || ''); } catch {}
+        const { url } = startLogin(locale);
         // Open the system browser from the host; the GUI stays untouched.
         openBrowser(url);
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
