@@ -82,15 +82,19 @@ jobs:
           GH_TOKEN: ${{ env.CATALOG_TOKEN }}
         run: |
           version="${{ steps.record.outputs.version }}"
-          branch="catalog/${version}"
+          # One persistent branch per plugin, named after its repository; each
+          # release force-pushes it and opens (then merges) a fresh MR, so the
+          # catalog history keeps one trace per plugin instead of per version.
+          branch="${GITHUB_REPOSITORY##*/}"
           git -C catalog config user.name 'github-actions[bot]'
           git -C catalog config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git -C catalog checkout -b "$branch"
           git -C catalog add plugins/dsh-yandex-ai-studio.json
           git -C catalog commit -m "dsh-yandex-ai-studio ${version}"
-          git -C catalog push -u origin "$branch"
-          number="$(gh pr create --repo "$CATALOG_REPO" --base master --head "$branch" \
-            --title "dsh-yandex-ai-studio ${version}" \
-            --body "Record ${version} of dsh-yandex-ai-studio in the catalog (git source pinned to the release commit); merged by the update-catalog workflow." \
-            --json number --jq .number)"
-          gh pr merge "$number" --repo "$CATALOG_REPO" --merge
+          git -C catalog push -f origin "$branch"
+          number="$(gh api "repos/$CATALOG_REPO/pulls" -X POST \
+            -f title="dsh-yandex-ai-studio ${version}" \
+            -f head="$branch" -f base=master \
+            -f body="Record ${version} of dsh-yandex-ai-studio in the catalog (git source pinned to the release commit); merged by the update-catalog workflow." \
+            --jq .number)"
+          gh api "repos/$CATALOG_REPO/pulls/$number/merge" -X PUT -f merge_method=merge
