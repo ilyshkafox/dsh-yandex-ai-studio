@@ -9,6 +9,10 @@ name: update-catalog
 # the CATALOG_REPO_TOKEN repository secret (fine-grained PAT or classic PAT with
 # repo scope; Contents and Pull requests read/write on dsh-plugin-catalog).
 # Without the secret the workflow skips with a notice instead of failing.
+#
+# The catalog must only advertise versions npm actually serves, so the update
+# waits for the version to appear in npm (the release workflow's publish job may
+# still be running) and skips with a notice otherwise.
 
 on:
   release:
@@ -31,14 +35,8 @@ jobs:
         if: env.CATALOG_TOKEN == ''
         run: echo '::notice::CATALOG_REPO_TOKEN secret is not set; catalog update skipped. Add it under Settings > Secrets and variables > Actions.'
 
-      - uses: actions/checkout@v4
-        if: env.CATALOG_TOKEN != ''
-        with:
-          repository: ${{ env.CATALOG_REPO }}
-          token: ${{ env.CATALOG_TOKEN }}
-          path: catalog
-
-      - name: Record the new version in the catalog plugin file
+      - name: Check the version is published to npm
+        id: npm-check
         if: env.CATALOG_TOKEN != ''
         run: |
           if [ "${GITHUB_EVENT_NAME}" = "release" ]; then
@@ -46,6 +44,29 @@ jobs:
           else
             version="$(node -p 'JSON.parse(require("fs").readFileSync("package.json","utf8")).version')"
           fi
+          name="$(node -p 'JSON.parse(require("fs").readFileSync("package.json","utf8")).name')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if npm view "${name}@${version}" version >/dev/null 2>&1; then
+              echo "published=yes" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "attempt ${attempt}: ${name}@${version} not on npm yet; waiting 30s"
+            sleep 30
+          done
+          echo "published=no" >> "$GITHUB_OUTPUT"
+          echo "::notice::${name}@${version} is not on npm; catalog update skipped."
+
+      - uses: actions/checkout@v4
+        if: env.CATALOG_TOKEN != '' && steps.npm-check.outputs.published == 'yes'
+        with:
+          repository: ${{ env.CATALOG_REPO }}
+          token: ${{ env.CATALOG_TOKEN }}
+          path: catalog
+
+      - name: Record the new version in the catalog plugin file
+        if: env.CATALOG_TOKEN != '' && steps.npm-check.outputs.published == 'yes'
+        run: |
           engines="$(node -p 'JSON.parse(require("fs").readFileSync("package.json","utf8")).engines.dsh')"
           node -e '
             const fs = require("fs");
@@ -54,14 +75,14 @@ jobs:
             const entry = JSON.parse(fs.readFileSync(path, "utf8"));
             entry.versions = [{ version, publishTimestamp: Number(ts), source: { type: "npm" }, engines: { dsh: engines } }];
             fs.writeFileSync(path, JSON.stringify(entry, null, 2) + "\n");
-          ' "$version" "$engines" "$(date +%s)"
-          echo "version=$version" >> "$GITHUB_ENV"
+          ' "${{ steps.npm-check.outputs.version }}" "$engines" "$(date +%s)"
 
       - name: Push the branch and open the merge request
-        if: env.CATALOG_TOKEN != ''
+        if: env.CATALOG_TOKEN != '' && steps.npm-check.outputs.published == 'yes'
         env:
           GH_TOKEN: ${{ env.CATALOG_TOKEN }}
         run: |
+          version="${{ steps.npm-check.outputs.version }}"
           branch="catalog/${version}"
           git -C catalog config user.name 'github-actions[bot]'
           git -C catalog config user.email '41898282+github-actions[bot]@users.noreply.github.com'
