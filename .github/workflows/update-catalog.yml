@@ -1,0 +1,76 @@
+name: update-catalog
+
+# On a published release, open a merge request in the plugin catalog repository
+# (ilyshkafox/dsh-plugin-catalog) that records the new version of this plugin,
+# then merge it into master so the catalog index rebuilds together with the
+# release.
+#
+# Cross-repository writes need a token with access to the catalog repository:
+# the CATALOG_REPO_TOKEN repository secret (fine-grained PAT or classic PAT with
+# repo scope; Contents and Pull requests read/write on dsh-plugin-catalog).
+# Without the secret the workflow skips with a notice instead of failing.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update-catalog:
+    runs-on: ubuntu-latest
+    env:
+      CATALOG_REPO: ilyshkafox/dsh-plugin-catalog
+      CATALOG_TOKEN: ${{ secrets.CATALOG_REPO_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip when the catalog token is missing
+        if: env.CATALOG_TOKEN == ''
+        run: echo '::notice::CATALOG_REPO_TOKEN secret is not set; catalog update skipped. Add it under Settings > Secrets and variables > Actions.'
+
+      - uses: actions/checkout@v4
+        if: env.CATALOG_TOKEN != ''
+        with:
+          repository: ${{ env.CATALOG_REPO }}
+          token: ${{ env.CATALOG_TOKEN }}
+          path: catalog
+
+      - name: Record the new version in the catalog plugin file
+        if: env.CATALOG_TOKEN != ''
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "release" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(node -p 'JSON.parse(require("fs").readFileSync("package.json","utf8")).version')"
+          fi
+          engines="$(node -p 'JSON.parse(require("fs").readFileSync("package.json","utf8")).engines.dsh')"
+          node -e '
+            const fs = require("fs");
+            const [version, engines, ts] = process.argv.slice(1);
+            const path = "catalog/plugins/dsh-yandex-ai-studio.json";
+            const entry = JSON.parse(fs.readFileSync(path, "utf8"));
+            entry.versions = [{ version, publishTimestamp: Number(ts), source: { type: "npm" }, engines: { dsh: engines } }];
+            fs.writeFileSync(path, JSON.stringify(entry, null, 2) + "\n");
+          ' "$version" "$engines" "$(date +%s)"
+          echo "version=$version" >> "$GITHUB_ENV"
+
+      - name: Push the branch and open the merge request
+        if: env.CATALOG_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ env.CATALOG_TOKEN }}
+        run: |
+          branch="catalog/${version}"
+          git -C catalog config user.name 'github-actions[bot]'
+          git -C catalog config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C catalog checkout -b "$branch"
+          git -C catalog add plugins/dsh-yandex-ai-studio.json
+          git -C catalog commit -m "dsh-yandex-ai-studio ${version}"
+          git -C catalog push -u origin "$branch"
+          number="$(gh pr create --repo "$CATALOG_REPO" --base master --head "$branch" \
+            --title "dsh-yandex-ai-studio ${version}" \
+            --body "Record ${version} of dsh-yandex-ai-studio in the catalog; merged by the update-catalog workflow." \
+            --json number --jq .number)"
+          gh pr merge "$number" --repo "$CATALOG_REPO" --merge
