@@ -1,12 +1,25 @@
-name: release
+name: pipeline
 
-# A GitHub Release publishes the package to npm. No tag push, no branch push:
-# the release is the one act that ships, so what reaches npm is always what was
-# released.
+# One pipeline for the repository, in three jobs:
 #
-# Authentication is npm trusted publishing (OIDC) — there is no NPM_TOKEN
-# secret, and npm attaches provenance automatically because this repository is
-# public. The trust is configured once, on the package page:
+#   check          — runs on every push and pull request, and gates the two
+#                    release acts: syntax check, package validation, and the
+#                    publishable file list.
+#   publish        — npm publication on a published release (or a manual
+#                    dispatch re-run), after check passes.
+#   update-catalog — records the released version in the plugin catalog
+#                    (ilyshkafox/dsh-plugin-catalog) with a GIT source pinned
+#                    to the release commit, then merges it into master so the
+#                    catalog index rebuilds together with the release. The
+#                    catalog installs from git, so npm publication is not part
+#                    of this act.
+#
+# The release acts wait for check and stay independent of each other: a npm
+# hiccup does not hold back the catalog and vice versa.
+#
+# This file must keep its name (release.yml): the npm trusted publisher trust
+# on the package page pins the workflow filename, and the release tag has to
+# equal the version in package.json.
 #   npmjs.com → dsh-yandex-ai-studio → Settings → Trusted Publisher
 #     provider           GitHub Actions
 #     organization/user  ilyshkafox
@@ -14,28 +27,64 @@ name: release
 #     workflow filename  release.yml
 #     allowed action     npm publish
 #
-# The workflow file has to be on the default branch for the release event to
-# find it, and the release tag has to equal the version in package.json.
+# The catalog act opens its merge request from a per-release branch named
+# <plugin>-<version> and deletes that branch once the MR is merged, so the
+# catalog keeps no stale refs. Re-recording is idempotent: when the catalog
+# already records the exact version, the entry is left untouched and the job
+# only merges a leftover open MR (if one exists) and tidies the branch.
+#
+# Cross-repository writes need a token with access to the catalog repository:
+# the CATALOG_REPO_TOKEN repository secret (fine-grained PAT or classic PAT
+# with repo scope; Contents and Pull requests read/write on dsh-plugin-catalog,
+# plus branch deletion). Without the secret the catalog job skips with a
+# notice instead of failing.
 
 on:
+  push:
+  pull_request:
   release:
     types: [published]
-  # Rerun a failed publish without re-releasing. Picks the version from
-  # package.json, since a manual run carries no tag.
+  # Manual re-run of the release acts without re-releasing: publish picks the
+  # version from package.json (and no-ops when that version is already on npm),
+  # catalog re-records it, pinning `commit` (default: the checked-out ref's
+  # HEAD).
   workflow_dispatch:
+    inputs:
+      commit:
+        description: 'Release commit to pin in the catalog (default: HEAD of the checked-out ref)'
+        required: false
 
 permissions:
   contents: read
-  id-token: write
-
-# Two releases in a row must not race for the same version.
-concurrency:
-  group: publish
-  cancel-in-progress: false
 
 jobs:
-  publish:
+  check:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Syntax check
+        run: |
+          node --check index.js
+          node --check client.js
+      - name: Package validation
+        run: node scripts/validate.mjs
+      - name: Publishable file list
+        run: npm pack --dry-run
+
+  publish:
+    needs: check
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    # Two releases in a row must not race for the same version.
+    concurrency:
+      group: npm-publish
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v6
 
@@ -44,14 +93,6 @@ jobs:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false
-
-      - name: Check JavaScript syntax
-        run: |
-          node --check index.js
-          node --check client.js
-
-      - name: Package validation
-        run: node scripts/validate.mjs
 
       - name: Release tag must match the package version
         if: github.event_name == 'release'
@@ -87,3 +128,156 @@ jobs:
         run: |
           name="$(node --input-type=module -e 'import { readFileSync } from "node:fs"; console.log(JSON.parse(readFileSync("package.json", "utf8")).name)')"
           npm view "${name}" version dist-tags
+
+  update-catalog:
+    needs: check
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    # Two catalog updates in a row must not race for the catalog repository.
+    concurrency:
+      group: catalog-update
+      cancel-in-progress: false
+    env:
+      CATALOG_REPO: ilyshkafox/dsh-plugin-catalog
+      CATALOG_TOKEN: ${{ secrets.CATALOG_REPO_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Skip when the catalog token is missing
+        if: env.CATALOG_TOKEN == ''
+        run: echo '::notice::CATALOG_REPO_TOKEN secret is not set; catalog update skipped. Add it under Settings > Secrets and variables > Actions.'
+
+      - uses: actions/checkout@v6
+        if: env.CATALOG_TOKEN != ''
+        with:
+          repository: ${{ env.CATALOG_REPO }}
+          token: ${{ env.CATALOG_TOKEN }}
+          path: catalog
+
+      - name: Record the new version in the catalog plugin file
+        if: env.CATALOG_TOKEN != ''
+        id: record
+        env:
+          INPUT_COMMIT: ${{ inputs.commit }}
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "release" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(node -p 'JSON.parse(require("fs").readFileSync("package.json","utf8")).version')"
+          fi
+          engines="$(node -p 'JSON.parse(require("fs").readFileSync("package.json","utf8")).engines.dsh')"
+          commit="$INPUT_COMMIT"
+          if [ -z "$commit" ]; then commit="$(git rev-parse HEAD)"; fi
+          if ! printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::commit input must be a 40-hex-digit SHA, got: $commit"
+            exit 1
+          fi
+          node -e '
+            const fs = require("fs");
+            const [version, engines, commit, ts] = process.argv.slice(1);
+            const path = "catalog/plugins/dsh-yandex-ai-studio.json";
+            const entry = JSON.parse(fs.readFileSync(path, "utf8"));
+            const current = entry.versions && entry.versions[0] && entry.versions[0].version;
+            if (current === version) process.exit(0);
+            entry.versions = [{
+              version,
+              publishTimestamp: Number(ts),
+              source: { type: "git", url: "https://github.com/ilyshkafox/dsh-yandex-ai-studio", commit },
+              engines: { dsh: engines },
+            }];
+            fs.writeFileSync(path, JSON.stringify(entry, null, 2) + "\n");
+          ' "$version" "$engines" "$commit" "$(date +%s)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ -n "$(git -C catalog status --porcelain)" ]; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+            echo "::notice::the catalog already records ${version}; nothing new to record"
+          fi
+
+      - name: Validate the catalog change before opening the MR
+        if: env.CATALOG_TOKEN != ''
+        run: |
+          node catalog/scripts/validate-plugins.mjs
+          # The release must touch nothing in the catalog except this plugin's
+          # own file; anything else means the checkout or the edit drifted. An
+          # unchanged tree means the entry already records this version.
+          changed="$(git -C catalog status --porcelain)"
+          echo "catalog changes:"
+          echo "$changed"
+          if [ -z "$changed" ]; then
+            echo '::notice::the catalog working tree is unchanged; this version is already recorded'
+            exit 0
+          fi
+          if ! printf '%s\n' "$changed" | grep -q -F 'plugins/dsh-yandex-ai-studio.json'; then
+            echo '::error::the plugin file was not changed; refusing to open an empty MR'
+            exit 1
+          fi
+          extra="$(printf '%s\n' "$changed" | grep -v -F 'plugins/dsh-yandex-ai-studio.json' || true)"
+          if [ -n "$extra" ]; then
+            echo "::error::unexpected catalog changes besides the plugin file: $extra"
+            exit 1
+          fi
+
+      - name: Open the MR from a version branch, merge it, and delete the branch
+        if: env.CATALOG_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ env.CATALOG_TOKEN }}
+        run: |
+          version="${{ steps.record.outputs.version }}"
+          changed="${{ steps.record.outputs.changed }}"
+          # One branch per release, named after the plugin and the version;
+          # a merged MR deletes its branch, so the catalog keeps no stale refs.
+          branch="${GITHUB_REPOSITORY##*/}-${version}"
+          find_pr() {
+            gh api "repos/$CATALOG_REPO/pulls?state=open" \
+              --jq "[.[] | select(.head.ref == \"$branch\") | .number][0] // empty"
+          }
+          number="$(find_pr)"
+          if [ "$changed" = 'true' ]; then
+            git -C catalog config user.name 'github-actions[bot]'
+            git -C catalog config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git -C catalog checkout -b "$branch"
+            git -C catalog add plugins/dsh-yandex-ai-studio.json
+            git -C catalog commit -m "dsh-yandex-ai-studio ${version}"
+            git -C catalog push -f origin "$branch"
+            if [ -z "$number" ]; then
+              number="$(gh api "repos/$CATALOG_REPO/pulls" -X POST \
+                -f title="dsh-yandex-ai-studio ${version}" \
+                -f head="$branch" -f base=master \
+                -f body="Record ${version} of dsh-yandex-ai-studio in the catalog (git source pinned to the release commit); merged by the release workflow." \
+                --jq .number)"
+            fi
+          else
+            if [ -z "$number" ]; then
+              # Already recorded and no open MR: nothing to do. A previous run
+              # may still have merged but failed to delete the branch; tidy it.
+              gh api -X DELETE "repos/$CATALOG_REPO/git/refs/heads/$branch" 2>/dev/null || true
+              echo '::notice::the catalog already records this version and there is no open MR; nothing to do'
+              exit 0
+            fi
+            echo '::notice::an open MR for this version exists; merging the leftover request'
+          fi
+          # Right after a force-push or a fresh MR, GitHub may not have finished
+          # computing mergeability; merging that early fails with 405 "Base
+          # branch was modified". Retry until it sticks.
+          merged=false
+          for attempt in 1 2 3 4 5 6; do
+            if gh api "repos/$CATALOG_REPO/pulls/$number/merge" -X PUT -f merge_method=merge; then
+              merged=true
+              break
+            fi
+            state="$(gh api "repos/$CATALOG_REPO/pulls/$number" --jq .mergeable_state 2>/dev/null || echo unknown)"
+            echo "::warning::merge attempt $attempt failed (mergeable_state=$state); retrying in 5s"
+            sleep 5
+          done
+          if [ "$merged" != 'true' ]; then
+            echo "::error::could not merge catalog MR #$number after 6 attempts"
+            exit 1
+          fi
+          # The version branch must not outlive its merge.
+          if ! gh api -X DELETE "repos/$CATALOG_REPO/git/refs/heads/$branch"; then
+            echo "::error::MR #$number merged, but deleting branch $branch failed"
+            exit 1
+          fi
+          echo "Merged catalog MR #$number and deleted branch $branch"
