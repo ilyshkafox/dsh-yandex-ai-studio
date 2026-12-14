@@ -1,12 +1,16 @@
 {
   "name": "dsh-yandex-ai-studio",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Yandex account and AI Studio subscription limits in the DSH sidebar.",
   "type": "module",
   "scripts": {
-    "release": "pwsh -NoProfile -File scripts/release.ps1"
+    "release": "pwsh -NoProfile -File scripts/release.ps1",
+    "test": "node --test tests/"
   },
-  "engines": { "dsh": "^0.2.2-rc.5" },
+  "devDependencies": {
+    "semver": "^7.8.5"
+  },
+  "engines": { "dsh": "^0.2.2-rc.5 || ^0.3.0-rc.1" },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

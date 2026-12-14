@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.2.1
+
+### Изменения
+
+- **Совместимость с DSH 0.3.** `engines.dsh` расширен до
+  `^0.2.2-rc.5 || ^0.3.0-rc.1`: плагин снова загружается в DSH 0.3.0-rc.1 и
+  продолжает работать на прежних версиях ветки 0.2.x. Код плагина не менялся —
+  все используемые поверхности DSH (webServer, credentials, configEditor,
+  slots, locale) в версии 0.3.0 остались прежними.
+
+### English
+
+- **DSH 0.3 compatibility.** `engines.dsh` widened to
+  `^0.2.2-rc.5 || ^0.3.0-rc.1`: the plugin loads again on DSH 0.3.0-rc.1 and
+  keeps working on the earlier 0.2.x releases. No plugin code changed — every
+  DSH surface it uses (webServer, credentials, configEditor, slots, locale) is
+  unchanged in DSH 0.3.0.
+
 ## v1.2.0
 
 ### Изменения
