@@ -1,5 +1,34 @@
 # Changelog
 
+## v1.2.3
+
+### Изменения
+
+- **Исправлено: выбор папки не сохранялся между перезапусками DSH.**
+  Плагин записывал настройки в файл внутри `$DSH_PROFILE_DIR`, но этой
+  переменной окружения в хост-процессе DSH не существует — DSH подмешивает
+  её только в окружение shell-инструментов модели. В результате путь к файлу
+  настроек всегда оказывался пустым, выбранный папка жил только в памяти и
+  после перезапуска плагин снова просил выбрать папку. Теперь каталог
+  профиля определяется через сервис `profileContext` (штатный способ внутри
+  хост-процесса), а загрузка настроек перенесена в `apply()`, где хост-контекст
+  уже доступен. На машинах с установленным yc CLI
+  (`~/.config/yandex-cloud/config.yaml`) баг был незаметен: folder-id
+  подхватывался оттуда как fallback.
+
+### English
+
+- **Fixed: the folder choice was not kept across DSH restarts.** The plugin
+  wrote its settings to a file under `$DSH_PROFILE_DIR`, but that environment
+  variable does not exist in the DSH host process — DSH injects it only into
+  model shell executions. The settings path was therefore always empty, the
+  selected folder lived in memory only, and after a restart the plugin asked
+  for the folder again. The profile directory is now resolved through the
+  `profileContext` service (the standard in-process way), and settings loading
+  moved into `apply()`, where the host context is already available. The bug
+  was invisible on machines with the yc CLI installed: the folder id was
+  picked up from `~/.config/yandex-cloud/config.yaml` as a fallback.
+
 ## v1.2.2
 
 ### Изменения

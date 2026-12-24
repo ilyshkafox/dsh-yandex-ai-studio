@@ -261,9 +261,26 @@ function ycConfig() {
 }
 
 function settingsPath() {
-  const dir = process.env.DSH_PROFILE_DIR;
-  return dir ? join(dir, 'yandex-ai-studio.json') : '';
+  // DSH_PROFILE_DIR is not part of the host process environment: DSH injects
+  // it only into model shell executions (dsh-shell-env). The in-process way to
+  // find the active profile directory is the profileContext service. Keep the
+  // env value as a first candidate (harmless where it exists) and resolve the
+  // service once, caching the result.
+  if (!profileDirCache) {
+    const env = process.env.DSH_PROFILE_DIR;
+    if (env) {
+      profileDirCache = env;
+    } else if (hostCtx && typeof hostCtx.get === 'function') {
+      try {
+        const profile = hostCtx.get('profileContext');
+        if (profile && typeof profile.dir === 'string' && profile.dir) profileDirCache = profile.dir;
+      } catch {}
+    }
+  }
+  return profileDirCache ? join(profileDirCache, 'yandex-ai-studio.json') : '';
 }
+
+let profileDirCache = '';
 
 function loadSettings() {
   const path = settingsPath();
@@ -299,8 +316,6 @@ function saveSettings() {
     writeFileSync(path, JSON.stringify({ folderId: state.folderId, account: cache }, null, 2));
   } catch {}
 }
-
-loadSettings();
 
 function folderId() {
   // The env override bypasses the /folder endpoint's validation, so apply the
@@ -1074,6 +1089,10 @@ export const inject = ['webServer'];
 
 export function apply(ctx) {
   hostCtx = ctx;
+  // Load persisted settings now, once the host context (and with it the
+  // profileContext service) is available; the module-level load at import time
+  // could not resolve the profile directory.
+  loadSettings();
   const disposers = [
     ctx.webServer.register({
       kind: 'exact',
