@@ -493,6 +493,13 @@ function configEditorService() {
 // retrieved 2026-12-24): only the chat-capable models with an OpenAI-compatible
 // API — images-only (Alice AI ART) and Realtime-only (Speech …) models are
 // omitted, and the context windows are the effective limits the docs state.
+// The `input` flags mark the models that accept image input (the multimodal
+// set, checked against the docs and the Model Gallery on 2026-12-24): GLM 5.4
+// and DeepSeek V4.1 Flash take text+image, and so do the Qwen models — Qwen4
+// 35B A3B ships a vision encoder (text/image/video in) and Qwen3.6 35B is
+// listed as a text+image multimodal model working with Base64 images. Alice AI
+// LLM and YandexGPT Pro are text-only (Alice's vision lives in the separate
+// Alice AI VLM model, which the OpenAI-compatible chat API does not serve).
 const PI_AI_PACKAGE = '@deepseek-ai/dsh-llm-pi-ai';
 const MODEL_PROVIDER_KEY = 'yandex-ai-studio';
 const MODEL_PROVIDER_BASE_URL = 'https://apps.ai.api.cloud.yandex.net/v1';
@@ -503,8 +510,8 @@ const MODEL_CATALOG = [
   { suffix: 'yandexgpt-5-pro', name: 'YandexGPT Pro 5', contextWindow: 32768 },
   { suffix: 'glm-5.4', name: 'GLM 5.4', contextWindow: 262144, maxTokens: 32000, input: ['text', 'image'] },
   { suffix: 'deepseek-v4.1-flash/latest', name: 'DeepSeek V4.1 Flash', contextWindow: 524288, input: ['text', 'image'], reasoningEfforts: { off: null, low: 'low', medium: 'medium', high: 'high' } },
-  { suffix: 'qwen4-35b-a3b', name: 'Qwen4 35B A3B', contextWindow: 1048576 },
-  { suffix: 'qwen3.6-35b-a3b/latest', name: 'Qwen3.6 35B', contextWindow: 262144, maxTokens: 32768 },
+  { suffix: 'qwen4-35b-a3b', name: 'Qwen4 35B A3B', contextWindow: 1048576, input: ['text', 'image'] },
+  { suffix: 'qwen3.6-35b-a3b/latest', name: 'Qwen3.6 35B', contextWindow: 262144, maxTokens: 32768, input: ['text', 'image'] },
 ];
 
 function buildModelProvider(folder) {

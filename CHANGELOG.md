@@ -1,5 +1,30 @@
 # Changelog
 
+## v1.3.0
+
+### Изменения
+
+- **Изображения в мультимодельных моделях.** Для **Qwen4 35B A3B** и
+  **Qwen3.6 35B** в каталоге включён приём изображений
+  (`input: ['text', 'image']`): документация AI Studio и Model Gallery
+  описывают их как модели «текст + картинки» (Qwen4 35B A3B — с
+  vision-энкодером). GLM 5.4 и DeepSeek V4.1 Flash уже поддерживали
+  картинки; Alice AI LLM и YandexGPT Pro — только текст. Новый список
+  применяется после перезапуска DSH.
+- **Скриншот в README.** Изображение панели плагина добавлено во все 8
+  языковых версий README (видно и на странице npm).
+
+### English
+
+- **Image input for multimodal models.** **Qwen4 35B A3B** and **Qwen3.6
+  35B** now accept images (`input: ['text', 'image']`): the AI Studio docs
+  and the Model Gallery describe them as text+image models (Qwen4 35B A3B
+  ships a vision encoder). GLM 5.4 and DeepSeek V4.1 Flash already took
+  images; Alice AI LLM and YandexGPT Pro are text-only. The new list
+  applies after a DSH restart.
+- **Screenshot in the README.** A screenshot of the plugin panel is added
+  to all 8 language READMEs (also visible on the npm page).
+
 ## v1.2.3
 
 ### Изменения

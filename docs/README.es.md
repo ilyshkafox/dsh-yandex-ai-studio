@@ -5,6 +5,8 @@
 Plugin de DSH que muestra tu cuenta de Yandex y los límites de tu suscripción de AI
 Studio en la esquina inferior izquierda de la barra lateral.
 
+![El panel del plugin en la esquina inferior izquierda de la barra lateral de DSH](screenshot.png)
+
 ## Qué muestra
 
 - Nombre de la cuenta, correo electrónico y organización.

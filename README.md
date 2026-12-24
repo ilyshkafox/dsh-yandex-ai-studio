@@ -5,6 +5,8 @@ English | [Русский](docs/README.ru.md) | [中文](docs/README.zh.md) | [�
 DSH plugin that shows your Yandex account and AI Studio subscription limits in the
 sidebar's bottom-left corner.
 
+![The plugin panel in the DSH sidebar](docs/screenshot.png)
+
 ## What it shows
 
 - Account name, e-mail, and organization.

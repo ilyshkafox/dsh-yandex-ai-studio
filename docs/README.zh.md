@@ -4,6 +4,8 @@
 
 DSH 插件：在侧边栏左下角显示你的 Yandex 账户和 AI Studio 订阅限额。
 
+![DSH 侧边栏左下角的插件面板](screenshot.png)
+
 ## 显示内容
 
 - 账户名称、邮箱和组织。

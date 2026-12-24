@@ -31,10 +31,14 @@ if ($head -notmatch '^ref:\s+refs/heads/(.+)$') { throw 'HEAD is detached; check
 $branch = $Matches[1]
 
 # Bump "version" in package.json in place, keeping the file formatting and no BOM.
+# Idempotent: if an earlier run already wrote the target version (e.g. it died
+# before the commit), the rewrite is the same value and must not be an error.
 $pkgPath = Join-Path $repo 'package.json'
 $raw = [System.IO.File]::ReadAllText($pkgPath)
 $bumped = [regex]::Replace($raw, '("version"\s*:\s*")[^"]+(")', '${1}' + $Version + '${2}', 1)
-if ($bumped -eq $raw) { throw 'version field not found in package.json' }
+if ($bumped -eq $raw -and $raw -notmatch ('"version"\s*:\s*"' + [regex]::Escape($Version) + '"')) {
+  throw 'version field not found in package.json'
+}
 
 function Invoke-Step {
     param([string[]]$Command)
