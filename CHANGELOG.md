@@ -1,5 +1,43 @@
 # Changelog
 
+## v1.2.2
+
+### Изменения
+
+- **Обновлён список моделей Yandex AI Studio.** Каталог плагина приведён в
+  соответствие со страницей документации «Доступные генеративные модели»
+  (aistudio.yandex.ru → Документация → Генеративные модели):
+  - добавлены **Alice AI LLM**, **YandexGPT Pro 5.1**, **YandexGPT Pro 5** и
+    **Qwen4 35B A3B** (контекст 1M);
+  - контекст **DeepSeek V4.1 Flash** уточнён до 524 288 токенов — временное
+    ограничение из документации (было 512 000);
+  - «Alice AI Flash» переименована в **«Alice AI LLM Flash»** — как в
+    документации.
+  - модели Images API (Alice AI ART) и Realtime API (Speech …) в список не
+    входят: плагин регистрирует только чат-модели с OpenAI-совместимым API;
+  - Qwen3.6 35B остаётся в списке, но будет отключён 29 января 2027 года.
+
+  Новый список применяется после перезапуска DSH: плагин перезаписывает
+  маршрут pi-ai из обновлённого каталога.
+
+### English
+
+- **Refreshed the Yandex AI Studio model list.** The plugin catalogue now
+  mirrors the "Available generative models" documentation page:
+  - added **Alice AI LLM**, **YandexGPT Pro 5.1**, **YandexGPT Pro 5** and
+    **Qwen4 35B A3B** (1M context);
+  - **DeepSeek V4.1 Flash** context corrected to 524 288 tokens — the
+    documentation's temporary limit (was 512 000);
+  - "Alice AI Flash" renamed to **"Alice AI LLM Flash"** to match the docs.
+  - Images-API (Alice AI ART) and Realtime-API (Speech …) models are not
+    listed: the plugin registers only chat models with an OpenAI-compatible
+    API;
+  - Qwen3.6 35B stays in the list but is scheduled for deprecation on
+    29 January 2027.
+
+  The new list applies after a DSH restart: the plugin rewrites the pi-ai
+  route from the updated catalogue.
+
 ## v1.2.1
 
 ### Изменения

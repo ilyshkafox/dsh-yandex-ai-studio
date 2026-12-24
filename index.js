@@ -473,14 +473,23 @@ function configEditorService() {
 // takes effect without a restart. The catalogue below is a fixed set of models
 // (the folder id is injected per user); the sign-in token is supplied through
 // LLM_TOKEN_REF, which refreshLlmToken keeps current.
+// The catalogue mirrors the AI Studio docs "base instance models" table
+// (https://aistudio.yandex.ru/ru/docs/ai-studio/concepts/generation/models,
+// retrieved 2026-12-24): only the chat-capable models with an OpenAI-compatible
+// API — images-only (Alice AI ART) and Realtime-only (Speech …) models are
+// omitted, and the context windows are the effective limits the docs state.
 const PI_AI_PACKAGE = '@deepseek-ai/dsh-llm-pi-ai';
 const MODEL_PROVIDER_KEY = 'yandex-ai-studio';
 const MODEL_PROVIDER_BASE_URL = 'https://apps.ai.api.cloud.yandex.net/v1';
 const MODEL_CATALOG = [
+  { suffix: 'aliceai-llm', name: 'Alice AI LLM', contextWindow: 65536 },
+  { suffix: 'aliceai-llm-flash/latest', name: 'Alice AI LLM Flash', contextWindow: 65536, maxTokens: 32768 },
+  { suffix: 'yandexgpt-5.1', name: 'YandexGPT Pro 5.1', contextWindow: 32768 },
+  { suffix: 'yandexgpt-5-pro', name: 'YandexGPT Pro 5', contextWindow: 32768 },
   { suffix: 'glm-5.4', name: 'GLM 5.4', contextWindow: 262144, maxTokens: 32000, input: ['text', 'image'] },
-  { suffix: 'deepseek-v4.1-flash/latest', name: 'DeepSeek V4.1 Flash', contextWindow: 512000, input: ['text', 'image'], reasoningEfforts: { off: null, low: 'low', medium: 'medium', high: 'high' } },
+  { suffix: 'deepseek-v4.1-flash/latest', name: 'DeepSeek V4.1 Flash', contextWindow: 524288, input: ['text', 'image'], reasoningEfforts: { off: null, low: 'low', medium: 'medium', high: 'high' } },
+  { suffix: 'qwen4-35b-a3b', name: 'Qwen4 35B A3B', contextWindow: 1048576 },
   { suffix: 'qwen3.6-35b-a3b/latest', name: 'Qwen3.6 35B', contextWindow: 262144, maxTokens: 32768 },
-  { suffix: 'aliceai-llm-flash/latest', name: 'Alice AI Flash', contextWindow: 65536, maxTokens: 32768 },
 ];
 
 function buildModelProvider(folder) {

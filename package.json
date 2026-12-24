@@ -1,6 +1,6 @@
 {
   "name": "dsh-yandex-ai-studio",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Yandex account and AI Studio subscription limits in the DSH sidebar.",
   "repository": {
     "type": "git",
