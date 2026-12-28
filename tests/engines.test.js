@@ -29,8 +29,9 @@ const range = manifest.engines?.dsh;
 
 // Support matrix — the contract this package declares. The 0.2 branch keeps its
 // original entry point (0.2.2-rc.5); the 0.3 branch starts exactly at the
-// runtime the plugin was verified against (0.3.0-rc.1). 0.3 prereleases older
-// than rc.1 and the future 0.4 line are deliberately outside.
+// runtime the plugin was verified against (0.3.0-rc.1); the 0.4 branch starts
+// at the runtime this update was verified against (0.4.0-rc.1). Prereleases
+// older than each branch's rc.1 are deliberately outside.
 const ACCEPTED = [
   '0.2.2-rc.5',
   '0.2.3',
@@ -38,13 +39,17 @@ const ACCEPTED = [
   '0.3.0-rc.1',
   '0.3.0',
   '0.3.5',
+  '0.4.0-rc.1',
+  '0.4.0-rc.2',
+  '0.4.0',
+  '0.4.9',
 ];
 const REJECTED = [
   '0.2.1',
   '0.2.2-rc.4',
   '0.3.0-alpha.1',
-  '0.4.0',
-  '0.4.0-rc.1',
+  '0.4.0-alpha.3',
+  '0.5.0',
   '1.0.0',
 ];
 

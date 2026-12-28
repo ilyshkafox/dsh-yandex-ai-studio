@@ -1,5 +1,27 @@
 # Changelog
 
+## v1.3.1
+
+### Изменения
+
+- **Поддержка DSH 0.4.** Плагин больше не блокируется на DSH 0.4:
+  `engines.dsh` расширен до `^0.2.2-rc.5 || ^0.3.0-rc.1 || ^0.4.0-rc.1`.
+  Все поверхности DSH, которые использует плагин (`webServer`,
+  `credentials`, `configEditor`, `profileContext`, схема `providers` у
+  `dsh-llm-pi-ai`, слот `sidebar.footer.action`), сверены с 0.4.0-rc.1 и не
+  изменились — код плагина не менялся; обновлены только объявление
+  совместимости и матрица поддержки в тестах.
+
+### English
+
+- **DSH 0.4 support.** The plugin no longer gets blocked on DSH 0.4:
+  `engines.dsh` is widened to `^0.2.2-rc.5 || ^0.3.0-rc.1 || ^0.4.0-rc.1`.
+  Every DSH surface the plugin uses (`webServer`, `credentials`,
+  `configEditor`, `profileContext`, the `dsh-llm-pi-ai` providers schema, the
+  `sidebar.footer.action` slot) was verified against 0.4.0-rc.1 and is
+  unchanged — no plugin code changed; only the compatibility declaration and
+  the test support matrix were updated.
+
 ## v1.3.0
 
 ### Изменения
